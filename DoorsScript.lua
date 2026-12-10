@@ -251,391 +251,603 @@ end
 
 local GUI = {}
 
+-- ألوان الواجهة: أبيض / أسود / رمادي فقط
+local THEME = {
+    bg     = Color3.fromRGB(11, 11, 11),
+    panel  = Color3.fromRGB(21, 21, 21),
+    row    = Color3.fromRGB(27, 27, 27),
+    off    = Color3.fromRGB(62, 62, 62),
+    text   = Color3.fromRGB(236, 236, 236),
+    muted  = Color3.fromRGB(135, 135, 135),
+    white  = Color3.fromRGB(255, 255, 255),
+    black  = Color3.fromRGB(8, 8, 8),
+}
+
+local TWEEN_INFO = TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+
+-- ── دوال مساعدة صغيرة ──
+local function make(class, props, parent)
+    local inst = Instance.new(class)
+    for k, v in pairs(props or {}) do inst[k] = v end
+    if parent then inst.Parent = parent end
+    return inst
+end
+
+local function round(inst, radius)
+    return make("UICorner", { CornerRadius = UDim.new(0, radius) }, inst)
+end
+
+local function outline(inst, transparency)
+    return make("UIStroke", {
+        Color = THEME.white,
+        Transparency = transparency or 0.9,
+        Thickness = 1,
+        ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+    }, inst)
+end
+
+local function tween(inst, props)
+    TweenService:Create(inst, TWEEN_INFO, props):Play()
+end
+
+-- تحديد مكان وضع الواجهة (أي بيئة تشغيل)
+local function tryParent(gui, target)
+    if not target then return false end
+    pcall(function() gui.Parent = target end)
+    return gui.Parent == target
+end
+
+-- يُستدعى من الحلقة الرئيسية لتحديث رقم الغرفة في أسفل اللوحة
+function GUI:setRoom(n)
+    if self.roomLabel then
+        self.roomLabel.Text = "Room " .. tostring(n)
+    end
+end
+
 function GUI:create()
-    -- حذف الواجهة القديمة إن وجدت
-    if CoreGui:FindFirstChild("DoorsScript_GUI") then
-        CoreGui.DoorsScript_GUI:Destroy()
-    end
-    
-    -- الإطار الرئيسي
-    local ScreenGui = Instance.new("ScreenGui")
-    ScreenGui.Name            = "DoorsScript_GUI"
-    ScreenGui.ResetOnSpawn    = false
-    ScreenGui.ZIndexBehavior  = Enum.ZIndexBehavior.Sibling
-    ScreenGui.IgnoreGuiInset  = true
-    ScreenGui.Parent          = CoreGui
-
-    -- الحاوية الرئيسية - تصميم أسود/أبيض
-    local MainFrame = Instance.new("Frame")
-    MainFrame.Name            = "MainFrame"
-    MainFrame.Size            = UDim2.new(0, 280, 0, 380)
-    MainFrame.Position        = UDim2.new(0, 20, 0.5, -190)
-    MainFrame.BackgroundColor3 = Color3.fromRGB(10, 10, 10)
-    MainFrame.BorderSizePixel = 0
-    MainFrame.ClipsDescendants = true
-    MainFrame.Parent          = ScreenGui
-
-    -- حواف دائرية
-    local Corner = Instance.new("UICorner")
-    Corner.CornerRadius = UDim.new(0, 10)
-    Corner.Parent       = MainFrame
-
-    -- خط علوي أبيض (شريط التصميم)
-    local TopBar = Instance.new("Frame")
-    TopBar.Name              = "TopBar"
-    TopBar.Size              = UDim2.new(1, 0, 0, 36)
-    TopBar.BackgroundColor3  = Color3.fromRGB(255, 255, 255)
-    TopBar.BorderSizePixel   = 0
-    TopBar.Parent            = MainFrame
-
-    local TopCorner = Instance.new("UICorner")
-    TopCorner.CornerRadius = UDim.new(0, 10)
-    TopCorner.Parent       = TopBar
-
-    -- تغطية الجزء السفلي من الزوايا الدائرية للـ TopBar
-    local TopBarFix = Instance.new("Frame")
-    TopBarFix.Size            = UDim2.new(1, 0, 0.5, 0)
-    TopBarFix.Position        = UDim2.new(0, 0, 0.5, 0)
-    TopBarFix.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-    TopBarFix.BorderSizePixel = 0
-    TopBarFix.Parent          = TopBar
-
-    -- العنوان
-    local Title = Instance.new("TextLabel")
-    Title.Name            = "Title"
-    Title.Size            = UDim2.new(1, -40, 1, 0)
-    Title.Position        = UDim2.new(0, 10, 0, 0)
-    Title.BackgroundTransparency = 1
-    Title.Text            = "◈ DOORS SCRIPT"
-    Title.TextColor3      = Color3.fromRGB(10, 10, 10)
-    Title.TextSize        = 14
-    Title.Font            = Enum.Font.GothamBold
-    Title.TextXAlignment  = Enum.TextXAlignment.Left
-    Title.Parent          = TopBar
-
-    -- زر الإغلاق
-    local CloseBtn = Instance.new("TextButton")
-    CloseBtn.Name             = "CloseBtn"
-    CloseBtn.Size             = UDim2.new(0, 20, 0, 20)
-    CloseBtn.Position         = UDim2.new(1, -28, 0.5, -10)
-    CloseBtn.BackgroundColor3 = Color3.fromRGB(10, 10, 10)
-    CloseBtn.Text             = "✕"
-    CloseBtn.TextColor3       = Color3.fromRGB(255, 255, 255)
-    CloseBtn.TextSize         = 12
-    CloseBtn.Font             = Enum.Font.GothamBold
-    CloseBtn.BorderSizePixel  = 0
-    CloseBtn.Parent           = TopBar
-
-    local CloseCorner = Instance.new("UICorner")
-    CloseCorner.CornerRadius = UDim.new(1, 0)
-    CloseCorner.Parent       = CloseBtn
-
-    -- حاوية الأزرار (قابلة للتمرير)
-    local ScrollFrame = Instance.new("ScrollingFrame")
-    ScrollFrame.Name              = "ScrollFrame"
-    ScrollFrame.Size              = UDim2.new(1, -16, 1, -44)
-    ScrollFrame.Position          = UDim2.new(0, 8, 0, 40)
-    ScrollFrame.BackgroundTransparency = 1
-    ScrollFrame.BorderSizePixel   = 0
-    ScrollFrame.ScrollBarThickness = 3
-    ScrollFrame.ScrollBarImageColor3 = Color3.fromRGB(255,255,255)
-    ScrollFrame.CanvasSize        = UDim2.new(0, 0, 0, 0)
-    ScrollFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
-    ScrollFrame.Parent            = MainFrame
-
-    local ListLayout = Instance.new("UIListLayout")
-    ListLayout.SortOrder    = Enum.SortOrder.LayoutOrder
-    ListLayout.Padding      = UDim.new(0, 6)
-    ListLayout.Parent       = ScrollFrame
-
-    local Padding = Instance.new("UIPadding")
-    Padding.PaddingTop    = UDim.new(0, 4)
-    Padding.PaddingBottom = UDim.new(0, 8)
-    Padding.PaddingLeft   = UDim.new(0, 4)
-    Padding.PaddingRight  = UDim.new(0, 4)
-    Padding.Parent        = ScrollFrame
-
-    -- ──────────────────────────────────────────────────────
-    -- دالة إنشاء عنوان قسم
-    -- ──────────────────────────────────────────────────────
-    local function createSectionLabel(text, order)
-        local Label = Instance.new("TextLabel")
-        Label.LayoutOrder        = order
-        Label.Size               = UDim2.new(1, 0, 0, 20)
-        Label.BackgroundColor3   = Color3.fromRGB(40, 40, 40)
-        Label.BorderSizePixel    = 0
-        Label.Text               = text
-        Label.TextColor3         = Color3.fromRGB(180, 180, 180)
-        Label.TextSize           = 10
-        Label.Font               = Enum.Font.GothamBold
-        Label.TextXAlignment     = Enum.TextXAlignment.Left
-        Label.Parent             = ScrollFrame
-        local LC = Instance.new("UICorner")
-        LC.CornerRadius = UDim.new(0, 4)
-        LC.Parent       = Label
-        local LP = Instance.new("UIPadding")
-        LP.PaddingLeft = UDim.new(0, 8)
-        LP.Parent      = Label
-        return Label
-    end
-
-    -- ──────────────────────────────────────────────────────
-    -- دالة إنشاء زر Toggle
-    -- ──────────────────────────────────────────────────────
-    local function createToggleButton(labelText, order, featureKey, callback)
-        local BtnFrame = Instance.new("Frame")
-        BtnFrame.LayoutOrder        = order
-        BtnFrame.Size               = UDim2.new(1, 0, 0, 36)
-        BtnFrame.BackgroundColor3   = Color3.fromRGB(25, 25, 25)
-        BtnFrame.BorderSizePixel    = 0
-        BtnFrame.Parent             = ScrollFrame
-        local BFC = Instance.new("UICorner")
-        BFC.CornerRadius = UDim.new(0, 6)
-        BFC.Parent       = BtnFrame
-
-        -- النص
-        local BtnLabel = Instance.new("TextLabel")
-        BtnLabel.Size               = UDim2.new(1, -60, 1, 0)
-        BtnLabel.Position           = UDim2.new(0, 10, 0, 0)
-        BtnLabel.BackgroundTransparency = 1
-        BtnLabel.Text               = labelText
-        BtnLabel.TextColor3         = Color3.fromRGB(220, 220, 220)
-        BtnLabel.TextSize           = 12
-        BtnLabel.Font               = Enum.Font.Gotham
-        BtnLabel.TextXAlignment     = Enum.TextXAlignment.Left
-        BtnLabel.Parent             = BtnFrame
-
-        -- مؤشر الحالة (ON/OFF)
-        local StateIndicator = Instance.new("TextLabel")
-        StateIndicator.Size               = UDim2.new(0, 44, 0, 22)
-        StateIndicator.Position           = UDim2.new(1, -50, 0.5, -11)
-        StateIndicator.BackgroundColor3   = Color3.fromRGB(60, 60, 60)
-        StateIndicator.BorderSizePixel    = 0
-        StateIndicator.Text               = "OFF"
-        StateIndicator.TextColor3         = Color3.fromRGB(150, 150, 150)
-        StateIndicator.TextSize           = 10
-        StateIndicator.Font               = Enum.Font.GothamBold
-        StateIndicator.Parent             = BtnFrame
-        local SIC = Instance.new("UICorner")
-        SIC.CornerRadius = UDim.new(0, 4)
-        SIC.Parent       = StateIndicator
-
-        -- تفعيل حسب الحالة الأولية
-        if featureKey and Config.Features[featureKey] then
-            StateIndicator.Text         = "ON"
-            StateIndicator.TextColor3   = Color3.fromRGB(10, 10, 10)
-            StateIndicator.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-        end
-
-        -- زر الضغط الشفاف فوق الإطار بأكمله
-        local Btn = Instance.new("TextButton")
-        Btn.Size                 = UDim2.new(1, 0, 1, 0)
-        Btn.BackgroundTransparency = 1
-        Btn.Text                 = ""
-        Btn.Parent               = BtnFrame
-
-        Btn.MouseButton1Click:Connect(function()
-            if featureKey then
-                Config.Features[featureKey] = not Config.Features[featureKey]
-                local isOn = Config.Features[featureKey]
-                StateIndicator.Text       = isOn and "ON"  or "OFF"
-                StateIndicator.TextColor3 = isOn and Color3.fromRGB(10,10,10) or Color3.fromRGB(150,150,150)
-                StateIndicator.BackgroundColor3 = isOn and Color3.fromRGB(255,255,255) or Color3.fromRGB(60,60,60)
-            end
-            if callback then callback() end
+    -- حذف أي نسخة قديمة
+    local okH, hui = pcall(function() return gethui and gethui() end)
+    local roots = { CoreGui, LocalPlayer:FindFirstChildOfClass("PlayerGui") }
+    if okH and hui then table.insert(roots, hui) end
+    for _, root in ipairs(roots) do
+        pcall(function()
+            local old = root:FindFirstChild("DoorsScript_GUI")
+            if old then old:Destroy() end
         end)
-
-        return BtnFrame, StateIndicator
     end
 
-    -- ──────────────────────────────────────────────────────
-    -- دالة إنشاء قائمة منسدلة (Dropdown)
-    -- ──────────────────────────────────────────────────────
-    local function createDropdown(labelText, options, order, onSelect)
-        local DFrame = Instance.new("Frame")
-        DFrame.LayoutOrder      = order
-        DFrame.Size             = UDim2.new(1, 0, 0, 36)
-        DFrame.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
-        DFrame.BorderSizePixel  = 0
-        DFrame.ClipsDescendants = true
-        DFrame.Parent           = ScrollFrame
-        local DFC = Instance.new("UICorner")
-        DFC.CornerRadius = UDim.new(0, 6)
-        DFC.Parent       = DFrame
+    local screenGui = make("ScreenGui", {
+        Name = "DoorsScript_GUI",
+        ResetOnSpawn = false,
+        ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+        DisplayOrder = 999,
+    })
+    if not (okH and hui and tryParent(screenGui, hui)) then
+        if not tryParent(screenGui, CoreGui) then
+            screenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+        end
+    end
 
-        local DLabel = Instance.new("TextLabel")
-        DLabel.Size              = UDim2.new(1, -100, 0, 36)
-        DLabel.Position          = UDim2.new(0, 10, 0, 0)
-        DLabel.BackgroundTransparency = 1
-        DLabel.Text              = labelText
-        DLabel.TextColor3        = Color3.fromRGB(220, 220, 220)
-        DLabel.TextSize          = 12
-        DLabel.Font              = Enum.Font.Gotham
-        DLabel.TextXAlignment    = Enum.TextXAlignment.Left
-        DLabel.Parent            = DFrame
+    -- ══════════ الإطار الرئيسي ══════════
+    local W, H = 290, 392
+    local main = make("Frame", {
+        Name = "Main",
+        Size = UDim2.fromOffset(W, H),
+        Position = UDim2.new(0, 16, 0.5, -H / 2),
+        BackgroundColor3 = THEME.bg,
+        BorderSizePixel = 0,
+        ClipsDescendants = true,
+        Active = true,
+    }, screenGui)
+    round(main, 14)
+    outline(main, 0.85)
 
-        local DSelected = Instance.new("TextButton")
-        DSelected.Size           = UDim2.new(0, 80, 0, 24)
-        DSelected.Position       = UDim2.new(1, -86, 0.5, -12)
-        DSelected.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-        DSelected.Text           = options[1] or "..."
-        DSelected.TextColor3     = Color3.fromRGB(10, 10, 10)
-        DSelected.TextSize       = 10
-        DSelected.Font           = Enum.Font.GothamBold
-        DSelected.BorderSizePixel = 0
-        DSelected.Parent         = DFrame
-        local DSC = Instance.new("UICorner")
-        DSC.CornerRadius = UDim.new(0, 4)
-        DSC.Parent       = DSelected
+    -- ══════════ الهيدر (للسحب) ══════════
+    local header = make("Frame", {
+        Name = "Header",
+        Size = UDim2.new(1, 0, 0, 48),
+        BackgroundTransparency = 1,
+    }, main)
 
-        -- حالة التوسع
-        local expanded = false
-        local optionButtons = {}
+    make("TextLabel", {
+        Position = UDim2.fromOffset(16, 8),
+        Size = UDim2.fromOffset(160, 20),
+        BackgroundTransparency = 1,
+        Text = "DOORS",
+        Font = Enum.Font.GothamBlack,
+        TextSize = 17,
+        TextColor3 = THEME.white,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, header)
 
-        DSelected.MouseButton1Click:Connect(function()
-            expanded = not expanded
-            if expanded then
-                -- إضافة خيارات
-                DFrame.Size = UDim2.new(1, 0, 0, 36 + (#options * 28))
-                for i, opt in ipairs(options) do
-                    if not optionButtons[i] then
-                        local OptBtn = Instance.new("TextButton")
-                        OptBtn.Size           = UDim2.new(1, -10, 0, 24)
-                        OptBtn.Position       = UDim2.new(0, 5, 0, 36 + (i-1)*28)
-                        OptBtn.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
-                        OptBtn.Text           = opt
-                        OptBtn.TextColor3     = Color3.fromRGB(220, 220, 220)
-                        OptBtn.TextSize       = 11
-                        OptBtn.Font           = Enum.Font.Gotham
-                        OptBtn.BorderSizePixel = 0
-                        OptBtn.Parent         = DFrame
-                        local OBC = Instance.new("UICorner")
-                        OBC.CornerRadius = UDim.new(0, 4)
-                        OBC.Parent       = OptBtn
-                        optionButtons[i]  = OptBtn
+    make("TextLabel", {
+        Position = UDim2.fromOffset(16, 28),
+        Size = UDim2.fromOffset(160, 14),
+        BackgroundTransparency = 1,
+        Text = "control panel",
+        Font = Enum.Font.Gotham,
+        TextSize = 11,
+        TextColor3 = THEME.muted,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, header)
 
-                        OptBtn.MouseButton1Click:Connect(function()
-                            DSelected.Text = opt
-                            expanded = false
-                            DFrame.Size = UDim2.new(1, 0, 0, 36)
-                            for _, ob in pairs(optionButtons) do ob:Destroy() end
-                            optionButtons = {}
-                            if onSelect then onSelect(opt) end
-                        end)
-                    end
-                end
+    local minBtn = make("TextButton", {
+        Size = UDim2.fromOffset(28, 28),
+        Position = UDim2.new(1, -40, 0.5, -14),
+        BackgroundColor3 = THEME.row,
+        BorderSizePixel = 0,
+        AutoButtonColor = false,
+        Text = "-",
+        Font = Enum.Font.GothamBold,
+        TextSize = 16,
+        TextColor3 = THEME.text,
+    }, header)
+    round(minBtn, 8)
+    outline(minBtn, 0.88)
+
+    make("Frame", {
+        Position = UDim2.fromOffset(0, 47),
+        Size = UDim2.new(1, 0, 0, 1),
+        BackgroundColor3 = THEME.white,
+        BackgroundTransparency = 0.92,
+        BorderSizePixel = 0,
+    }, main)
+
+    -- ══════════ الجسم ══════════
+    local body = make("Frame", {
+        Name = "Body",
+        Position = UDim2.fromOffset(0, 48),
+        Size = UDim2.new(1, 0, 1, -48),
+        BackgroundTransparency = 1,
+        ClipsDescendants = true,
+    }, main)
+
+    -- شريط التبويبات
+    local tabBar = make("Frame", {
+        Position = UDim2.fromOffset(12, 10),
+        Size = UDim2.new(1, -24, 0, 32),
+        BackgroundColor3 = THEME.panel,
+        BorderSizePixel = 0,
+    }, body)
+    round(tabBar, 9)
+    make("UIPadding", {
+        PaddingTop = UDim.new(0, 3), PaddingBottom = UDim.new(0, 3),
+        PaddingLeft = UDim.new(0, 3), PaddingRight = UDim.new(0, 3),
+    }, tabBar)
+    local tabInner = make("Frame", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1 }, tabBar)
+
+    -- حاوية الصفحات
+    local pagesFrame = make("Frame", {
+        Position = UDim2.fromOffset(0, 50),
+        Size = UDim2.new(1, 0, 1, -50 - 28),
+        BackgroundTransparency = 1,
+        ClipsDescendants = true,
+    }, body)
+
+    -- الفوتر
+    local footer = make("Frame", {
+        Position = UDim2.new(0, 0, 1, -28),
+        Size = UDim2.new(1, 0, 0, 28),
+        BackgroundTransparency = 1,
+    }, body)
+    make("Frame", {
+        Size = UDim2.new(1, 0, 0, 1),
+        BackgroundColor3 = THEME.white,
+        BackgroundTransparency = 0.94,
+        BorderSizePixel = 0,
+    }, footer)
+    self.roomLabel = make("TextLabel", {
+        Position = UDim2.fromOffset(16, 0),
+        Size = UDim2.new(0.5, -16, 1, 0),
+        BackgroundTransparency = 1,
+        Text = "Room -",
+        Font = Enum.Font.GothamMedium,
+        TextSize = 11,
+        TextColor3 = THEME.text,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, footer)
+    make("TextLabel", {
+        Position = UDim2.new(0.5, 0, 0, 0),
+        Size = UDim2.new(0.5, -16, 1, 0),
+        BackgroundTransparency = 1,
+        Text = "RightShift = hide",
+        Font = Enum.Font.Gotham,
+        TextSize = 10,
+        TextColor3 = THEME.muted,
+        TextXAlignment = Enum.TextXAlignment.Right,
+    }, footer)
+
+    -- ══════════ بناء الصفحات والعناصر ══════════
+    local counters = setmetatable({}, { __mode = "k" })
+    local function nextOrder(page)
+        counters[page] = (counters[page] or 0) + 1
+        return counters[page]
+    end
+
+    local function newPage()
+        local sf = make("ScrollingFrame", {
+            Size = UDim2.fromScale(1, 1),
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            ScrollBarThickness = 2,
+            ScrollBarImageColor3 = THEME.muted,
+            CanvasSize = UDim2.new(),
+            AutomaticCanvasSize = Enum.AutomaticSize.Y,
+            Visible = false,
+        }, pagesFrame)
+        make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 6) }, sf)
+        make("UIPadding", {
+            PaddingTop = UDim.new(0, 2), PaddingBottom = UDim.new(0, 10),
+            PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 14),
+        }, sf)
+        return sf
+    end
+
+    local function section(page, text)
+        make("TextLabel", {
+            LayoutOrder = nextOrder(page),
+            Size = UDim2.new(1, 0, 0, 22),
+            BackgroundTransparency = 1,
+            Text = string.upper(text),
+            Font = Enum.Font.GothamBold,
+            TextSize = 10,
+            TextColor3 = THEME.muted,
+            TextXAlignment = Enum.TextXAlignment.Left,
+        }, page)
+    end
+
+    local function makeRow(page, height)
+        local row = make("Frame", {
+            LayoutOrder = nextOrder(page),
+            Size = UDim2.new(1, 0, 0, height),
+            BackgroundColor3 = THEME.row,
+            BorderSizePixel = 0,
+        }, page)
+        round(row, 9)
+        outline(row, 0.93)
+        return row
+    end
+
+    local function rowTitle(row, title, desc, rightPad)
+        make("TextLabel", {
+            Position = UDim2.fromOffset(12, desc and 8 or 0),
+            Size = UDim2.new(1, -rightPad, 0, desc and 18 or row.Size.Y.Offset),
+            BackgroundTransparency = 1,
+            Text = title,
+            Font = Enum.Font.GothamMedium,
+            TextSize = 13,
+            TextColor3 = THEME.text,
+            TextXAlignment = Enum.TextXAlignment.Left,
+        }, row)
+        if desc then
+            make("TextLabel", {
+                Position = UDim2.fromOffset(12, 26),
+                Size = UDim2.new(1, -rightPad, 0, 16),
+                BackgroundTransparency = 1,
+                Text = desc,
+                Font = Enum.Font.Gotham,
+                TextSize = 10,
+                TextColor3 = THEME.muted,
+                TextXAlignment = Enum.TextXAlignment.Left,
+            }, row)
+        end
+    end
+
+    -- زر تشغيل/إيقاف (Switch)
+    local function toggle(page, title, desc, key, onChange)
+        local row = makeRow(page, desc and 50 or 42)
+        rowTitle(row, title, desc, 70)
+
+        local track = make("Frame", {
+            Size = UDim2.fromOffset(38, 22),
+            Position = UDim2.new(1, -50, 0.5, -11),
+            BorderSizePixel = 0,
+        }, row)
+        round(track, 11)
+        local knob = make("Frame", { Size = UDim2.fromOffset(16, 16), BorderSizePixel = 0 }, track)
+        round(knob, 8)
+
+        local function render(on, animate)
+            local tc = on and THEME.white or THEME.off
+            local kc = on and THEME.black or THEME.muted
+            local kp = on and UDim2.fromOffset(19, 3) or UDim2.fromOffset(3, 3)
+            if animate then
+                tween(track, { BackgroundColor3 = tc })
+                tween(knob, { BackgroundColor3 = kc, Position = kp })
             else
-                DFrame.Size = UDim2.new(1, 0, 0, 36)
-                for _, ob in pairs(optionButtons) do ob:Destroy() end
-                optionButtons = {}
+                track.BackgroundColor3 = tc
+                knob.BackgroundColor3 = kc
+                knob.Position = kp
             end
-        end)
+        end
+        render(Config.Features[key], false)
 
-        return DFrame
+        local hit = make("TextButton", {
+            Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "", ZIndex = 2,
+        }, row)
+        hit.MouseButton1Click:Connect(function()
+            Config.Features[key] = not Config.Features[key]
+            render(Config.Features[key], true)
+            if onChange then onChange(Config.Features[key]) end
+        end)
     end
 
-    -- ══════════════════════════════════════════════════════
-    -- إنشاء الأقسام والأزرار
-    -- ══════════════════════════════════════════════════════
+    -- زر زيادة/نقصان قيمة
+    local function stepper(page, title, minV, maxV, step, getV, setV)
+        local row = makeRow(page, 42)
+        rowTitle(row, title, nil, 130)
 
-    -- قسم الحركة
-    createSectionLabel("  ⚡ MOVEMENT", 1)
-    createToggleButton("WalkSpeed Boost", 2, "Speed")
-    
-    -- قسم الكشف
-    createSectionLabel("  🚪 DOORS", 3)
-    createToggleButton("Door ESP", 4, "DoorESP")
-    createToggleButton("Block Dangerous Doors", 5, "DoorBlock")
-
-    -- قسم العناصر
-    createSectionLabel("  🔑 ITEMS ESP", 6)
-    createToggleButton("Item ESP", 7, "ItemESP")
-
-    -- قائمة ESP Mode
-    createDropdown("ESP Mode", {"Text", "Hitbox", "Both"}, 8, function(opt)
-        if opt == "Text" or opt == "Hitbox" or opt == "Both" then
-            Config.ESPMode = opt
+        local function smallBtn(text, xOffset)
+            local b = make("TextButton", {
+                Size = UDim2.fromOffset(26, 26),
+                Position = UDim2.new(1, xOffset, 0.5, -13),
+                BackgroundColor3 = THEME.panel,
+                BorderSizePixel = 0,
+                AutoButtonColor = false,
+                Text = text,
+                Font = Enum.Font.GothamBold,
+                TextSize = 15,
+                TextColor3 = THEME.text,
+            }, row)
+            round(b, 7)
+            outline(b, 0.86)
+            return b
         end
-    end)
+        local minus = smallBtn("-", -108)
+        local value = make("TextLabel", {
+            Size = UDim2.fromOffset(36, 26),
+            Position = UDim2.new(1, -76, 0.5, -13),
+            BackgroundTransparency = 1,
+            Text = tostring(getV()),
+            Font = Enum.Font.GothamBold,
+            TextSize = 13,
+            TextColor3 = THEME.white,
+        }, row)
+        local plus = smallBtn("+", -38)
 
-    -- قسم الوحوش
-    createSectionLabel("  👾 MONSTERS", 9)
-    createToggleButton("Monster ESP", 10, "MonsterESP")
-    createToggleButton("Monster Warning", 11, "MonsterWarn")
+        local function change(delta)
+            setV(math.clamp(getV() + delta, minV, maxV))
+            value.Text = tostring(getV())
+        end
+        minus.MouseButton1Click:Connect(function() change(-step) end)
+        plus.MouseButton1Click:Connect(function() change(step) end)
+    end
 
-    -- قسم الغرف
-    createSectionLabel("  🏠 ROOM RANGE", 12)
-    createDropdown("ESP Range", {"1 Room", "2 Rooms", "3 Rooms", "5 Rooms"}, 13, function(opt)
-        local n = opt:match("(%d+)")
-        if n then Config.ESPRoomRange = tonumber(n) end
-    end)
+    -- قائمة منسدلة (تتوسع داخل الصفحة بدون ما تنقص أو تتقطع)
+    local function dropdown(page, title, options, getV, setV, onChange)
+        local holder = make("Frame", {
+            LayoutOrder = nextOrder(page),
+            Size = UDim2.new(1, 0, 0, 42),
+            AutomaticSize = Enum.AutomaticSize.Y,
+            BackgroundColor3 = THEME.row,
+            BorderSizePixel = 0,
+            ClipsDescendants = true,
+        }, page)
+        round(holder, 9)
+        outline(holder, 0.93)
+        make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }, holder)
 
-    -- ══════════════════════════════════════════════════════
-    -- جعل النافذة قابلة للسحب (Draggable)
-    -- ══════════════════════════════════════════════════════
+        local head = make("TextButton", {
+            LayoutOrder = 1,
+            Size = UDim2.new(1, 0, 0, 42),
+            BackgroundTransparency = 1,
+            AutoButtonColor = false,
+            Text = "",
+        }, holder)
+        make("TextLabel", {
+            Position = UDim2.fromOffset(12, 0),
+            Size = UDim2.new(1, -130, 1, 0),
+            BackgroundTransparency = 1,
+            Text = title,
+            Font = Enum.Font.GothamMedium,
+            TextSize = 13,
+            TextColor3 = THEME.text,
+            TextXAlignment = Enum.TextXAlignment.Left,
+        }, head)
+
+        local pill = make("TextLabel", {
+            Size = UDim2.fromOffset(98, 26),
+            Position = UDim2.new(1, -110, 0.5, -13),
+            BackgroundColor3 = THEME.panel,
+            BorderSizePixel = 0,
+            Text = "",
+            Font = Enum.Font.GothamMedium,
+            TextSize = 12,
+            TextColor3 = THEME.white,
+        }, head)
+        round(pill, 7)
+        outline(pill, 0.86)
+        local chevron = make("TextLabel", {
+            Size = UDim2.fromOffset(16, 26),
+            Position = UDim2.new(1, -18, 0, 0),
+            BackgroundTransparency = 1,
+            Text = "v",
+            Font = Enum.Font.GothamBold,
+            TextSize = 10,
+            TextColor3 = THEME.muted,
+        }, pill)
+
+        local list = make("Frame", {
+            LayoutOrder = 2,
+            Size = UDim2.new(1, 0, 0, 0),
+            AutomaticSize = Enum.AutomaticSize.Y,
+            BackgroundTransparency = 1,
+            Visible = false,
+        }, holder)
+        make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 3) }, list)
+        make("UIPadding", {
+            PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8),
+        }, list)
+
+        local dots = {}
+        local function refresh()
+            for _, opt in ipairs(options) do
+                if opt.value == getV() then pill.Text = opt.label end
+                dots[opt.value].Visible = (opt.value == getV())
+            end
+        end
+
+        for i, opt in ipairs(options) do
+            local ob = make("TextButton", {
+                LayoutOrder = i,
+                Size = UDim2.new(1, 0, 0, 30),
+                BackgroundColor3 = THEME.panel,
+                BorderSizePixel = 0,
+                AutoButtonColor = false,
+                Text = "",
+            }, list)
+            round(ob, 7)
+            make("TextLabel", {
+                Position = UDim2.fromOffset(10, 0),
+                Size = UDim2.new(1, -30, 1, 0),
+                BackgroundTransparency = 1,
+                Text = opt.label,
+                Font = Enum.Font.Gotham,
+                TextSize = 12,
+                TextColor3 = THEME.text,
+                TextXAlignment = Enum.TextXAlignment.Left,
+            }, ob)
+            local dot = make("Frame", {
+                Size = UDim2.fromOffset(6, 6),
+                Position = UDim2.new(1, -16, 0.5, -3),
+                BackgroundColor3 = THEME.white,
+                BorderSizePixel = 0,
+            }, ob)
+            round(dot, 3)
+            dots[opt.value] = dot
+
+            ob.MouseButton1Click:Connect(function()
+                setV(opt.value)
+                refresh()
+                list.Visible = false
+                chevron.Text = "v"
+                if onChange then onChange(opt.value) end
+            end)
+        end
+        refresh()
+
+        head.MouseButton1Click:Connect(function()
+            list.Visible = not list.Visible
+            chevron.Text = list.Visible and "^" or "v"
+        end)
+    end
+
+    -- يُستدعى عند أي تغيير يخص ESP حتى يُعاد رسم كل شيء بالإعدادات الجديدة
+    local function espChanged()
+        if GUI.onESPChanged then GUI.onESPChanged() end
+    end
+
+    -- ══════════ التبويبات ══════════
+    local tabDefs = { "Player", "ESP", "Alerts" }
+    local tabs = {}
+    local function selectTab(name)
+        for n, t in pairs(tabs) do
+            local active = (n == name)
+            t.page.Visible = active
+            tween(t.btn, {
+                BackgroundTransparency = active and 0 or 1,
+                TextColor3 = active and THEME.black or THEME.muted,
+            })
+        end
+    end
+    for i, name in ipairs(tabDefs) do
+        local btn = make("TextButton", {
+            Position = UDim2.new((i - 1) / #tabDefs, 0, 0, 0),
+            Size = UDim2.new(1 / #tabDefs, 0, 1, 0),
+            BackgroundColor3 = THEME.white,
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            AutoButtonColor = false,
+            Text = name,
+            Font = Enum.Font.GothamBold,
+            TextSize = 12,
+            TextColor3 = THEME.muted,
+        }, tabInner)
+        round(btn, 7)
+        tabs[name] = { btn = btn, page = newPage() }
+        btn.MouseButton1Click:Connect(function() selectTab(name) end)
+    end
+
+    -- ── صفحة Player ──
+    local pPlayer = tabs.Player.page
+    section(pPlayer, "Movement")
+    toggle(pPlayer, "Speed boost", "Keeps WalkSpeed locked every frame", "Speed")
+    stepper(pPlayer, "Speed value", 16, 60, 2,
+        function() return Config.WalkSpeed end,
+        function(v) Config.WalkSpeed = v end)
+
+    -- ── صفحة ESP ──
+    local pESP = tabs.ESP.page
+    section(pESP, "Display")
+    dropdown(pESP, "ESP style", {
+        { label = "Text",   value = "Text" },
+        { label = "Hitbox", value = "Hitbox" },
+        { label = "Both",   value = "Both" },
+    }, function() return Config.ESPMode end,
+       function(v) Config.ESPMode = v end,
+       espChanged)
+    dropdown(pESP, "Range", {
+        { label = "1 room",  value = 1 },
+        { label = "2 rooms", value = 2 },
+        { label = "3 rooms", value = 3 },
+        { label = "5 rooms", value = 5 },
+    }, function() return Config.ESPRoomRange end,
+       function(v) Config.ESPRoomRange = v end,
+       espChanged)
+    section(pESP, "Targets")
+    toggle(pESP, "Items", "Keys, levers, gold, candles, books", "ItemESP", espChanged)
+    toggle(pESP, "Doors", "Safe and dangerous doors", "DoorESP", espChanged)
+    toggle(pESP, "Block dangerous doors", "Stops you from entering them", "DoorBlock")
+
+    -- ── صفحة Alerts ──
+    local pAlerts = tabs.Alerts.page
+    section(pAlerts, "Monsters")
+    toggle(pAlerts, "Monster ESP", "Highlights every entity", "MonsterESP", espChanged)
+    toggle(pAlerts, "Warning banner", "Alerts you when one appears", "MonsterWarn")
+
+    selectTab("Player")
+
+    -- ══════════ السحب ══════════
     local dragging, dragStart, startPos
-    
-    TopBar.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or
-           input.UserInputType == Enum.UserInputType.Touch then
-            dragging  = true
+    header.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
             dragStart = input.Position
-            startPos  = MainFrame.Position
+            startPos = main.Position
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then dragging = false end
+            end)
         end
     end)
-
     UserInputService.InputChanged:Connect(function(input)
-        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or
-                         input.UserInputType == Enum.UserInputType.Touch) then
-            local delta = input.Position - dragStart
-            MainFrame.Position = UDim2.new(
-                startPos.X.Scale, startPos.X.Offset + delta.X,
-                startPos.Y.Scale, startPos.Y.Offset + delta.Y
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
+            or input.UserInputType == Enum.UserInputType.Touch) then
+            local d = input.Position - dragStart
+            main.Position = UDim2.new(
+                startPos.X.Scale, startPos.X.Offset + d.X,
+                startPos.Y.Scale, startPos.Y.Offset + d.Y
             )
         end
     end)
 
-    UserInputService.InputEnded:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or
-           input.UserInputType == Enum.UserInputType.Touch then
-            dragging = false
+    -- ══════════ تصغير / إخفاء ══════════
+    local collapsed = false
+    minBtn.MouseButton1Click:Connect(function()
+        collapsed = not collapsed
+        minBtn.Text = collapsed and "+" or "-"
+        tween(main, { Size = UDim2.fromOffset(W, collapsed and 48 or H) })
+    end)
+
+    UserInputService.InputBegan:Connect(function(input, processed)
+        if not processed and input.KeyCode == Enum.KeyCode.RightShift then
+            main.Visible = not main.Visible
         end
     end)
 
-    -- زر الإغلاق
-    CloseBtn.MouseButton1Click:Connect(function()
-        MainFrame.Visible = not MainFrame.Visible
-    end)
-
-    -- حفظ مرجع الـ GUI
-    self.ScreenGui  = ScreenGui
-    self.MainFrame  = MainFrame
-    
-    -- ── زر صغير لإعادة فتح الواجهة عند الإخفاء ──
-    local MiniBtn = Instance.new("TextButton")
-    MiniBtn.Size            = UDim2.new(0, 28, 0, 28)
-    MiniBtn.Position        = UDim2.new(0, 20, 0.5, -14)
-    MiniBtn.BackgroundColor3 = Color3.fromRGB(255,255,255)
-    MiniBtn.Text            = "◈"
-    MiniBtn.TextColor3      = Color3.fromRGB(10,10,10)
-    MiniBtn.TextSize        = 14
-    MiniBtn.Font            = Enum.Font.GothamBold
-    MiniBtn.BorderSizePixel = 0
-    MiniBtn.Visible         = false
-    MiniBtn.Parent          = ScreenGui
-    local MiniBtnC = Instance.new("UICorner")
-    MiniBtnC.CornerRadius = UDim.new(0, 6)
-    MiniBtnC.Parent       = MiniBtn
-
-    CloseBtn.MouseButton1Click:Connect(function()
-        MiniBtn.Visible = not MainFrame.Visible
-    end)
-    MiniBtn.MouseButton1Click:Connect(function()
-        MainFrame.Visible = true
-        MiniBtn.Visible   = false
-    end)
-
-    return ScreenGui
+    self.ScreenGui = screenGui
+    self.MainFrame = main
+    return screenGui
 end
 
 -- ══════════════════════════════════════════════════════════
@@ -658,7 +870,7 @@ function ESPSystem:createTextESP(part, label, color)
     
     local BB = Instance.new("BillboardGui")
     BB.Name          = "DOORS_ESP_Text"
-    BB.Size          = UDim2.new(0, 100, 0, 30)
+    BB.Size          = UDim2.new(0, 120, 0, 22)
     BB.StudsOffset   = Vector3.new(0, 3, 0)
     BB.AlwaysOnTop   = true
     BB.Adornee       = part
@@ -671,12 +883,17 @@ function ESPSystem:createTextESP(part, label, color)
     TL.BorderSizePixel   = 0
     TL.Text              = label
     TL.TextColor3        = color or Color3.fromRGB(255,255,255)
-    TL.TextSize          = 11
+    TL.TextSize          = 12
     TL.Font              = Enum.Font.GothamBold
     TL.Parent            = BB
     local TLC = Instance.new("UICorner")
     TLC.CornerRadius = UDim.new(0, 4)
     TLC.Parent       = TL
+    local TLS = Instance.new("UIStroke")
+    TLS.Color        = color or Color3.fromRGB(255,255,255)
+    TLS.Thickness    = 1
+    TLS.Transparency = 0.3
+    TLS.Parent       = TL
 
     if not self.espObjects[part] then self.espObjects[part] = {} end
     self.espObjects[part].billboard = BB
@@ -911,31 +1128,39 @@ local warningLabel = nil
 
 function MonsterSystem.createWarningUI(screenGui)
     warningLabel = Instance.new("TextLabel")
-    warningLabel.Name              = "MonsterWarning"
-    warningLabel.Size              = UDim2.new(0, 300, 0, 50)
-    warningLabel.Position          = UDim2.new(0.5, -150, 0, 80)
-    warningLabel.BackgroundColor3  = Color3.fromRGB(180, 0, 0)
-    warningLabel.BorderSizePixel   = 0
-    warningLabel.Text              = ""
-    warningLabel.TextColor3        = Color3.fromRGB(255, 255, 255)
-    warningLabel.TextSize          = 18
-    warningLabel.Font              = Enum.Font.GothamBold
-    warningLabel.Visible           = false
-    warningLabel.ZIndex            = 10
-    warningLabel.Parent            = screenGui
+    warningLabel.Name                   = "MonsterWarning"
+    warningLabel.Size                   = UDim2.fromOffset(300, 38)
+    warningLabel.AnchorPoint            = Vector2.new(0.5, 0)
+    warningLabel.Position               = UDim2.new(0.5, 0, 0, 20)
+    warningLabel.BackgroundColor3       = Color3.fromRGB(8, 8, 8)
+    warningLabel.BackgroundTransparency = 0.05
+    warningLabel.BorderSizePixel        = 0
+    warningLabel.Text                   = ""
+    warningLabel.TextColor3             = Color3.fromRGB(255, 255, 255)
+    warningLabel.TextSize               = 14
+    warningLabel.Font                   = Enum.Font.GothamBold
+    warningLabel.Visible                = false
+    warningLabel.ZIndex                 = 10
+    warningLabel.Parent                 = screenGui
     local WC = Instance.new("UICorner")
-    WC.CornerRadius = UDim.new(0, 8)
+    WC.CornerRadius = UDim.new(0, 10)
     WC.Parent       = warningLabel
+    local WS = Instance.new("UIStroke")
+    WS.Color        = Color3.fromRGB(255, 255, 255)
+    WS.Thickness    = 1.5
+    WS.Transparency = 0.2
+    WS.Parent       = warningLabel
 end
 
+local warningToken = 0
 function MonsterSystem.showWarning(monsterName)
     if not warningLabel then return end
-    warningLabel.Text    = "⚠ WARNING: " .. monsterName .. " NEARBY!"
+    warningToken = warningToken + 1
+    local token = warningToken
+    warningLabel.Text    = "WARNING  |  " .. tostring(monsterName) .. " nearby"
     warningLabel.Visible = true
-    
-    -- إخفاء التحذير بعد 3 ثوان
     task.delay(3, function()
-        if warningLabel then
+        if token == warningToken and warningLabel then
             warningLabel.Visible = false
         end
     end)
@@ -1061,6 +1286,7 @@ local function mainLoop(espSystem)
         -- تحديث الغرف
         espSystem.roomSystem:detectRooms()
         espSystem.roomSystem:updateCurrentRoom()
+        GUI:setRoom(espSystem.roomSystem.currentRoom)
         
         -- مسح الوحوش
         if Config.Features.MonsterESP or Config.Features.MonsterWarn then
@@ -1118,6 +1344,13 @@ local function initialize()
     
     -- إنشاء الواجهة
     local screenGui = GUI:create()
+
+    -- عند تغيير نوع/نطاق/تشغيل ESP: نمسح القديم ويُعاد رسمه بالإعدادات الجديدة
+    GUI.onESPChanged = function()
+        for part in pairs(espSystem.espObjects) do
+            espSystem:removeESP(part)
+        end
+    end
     
     -- إنشاء تحذير الوحش
     MonsterSystem.createWarningUI(screenGui)
