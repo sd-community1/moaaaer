@@ -1,20 +1,25 @@
 --[[
 ══════════════════════════════════════════════════════════════════════
-  DOORS PANEL  v3  -  LocalScript
-  الإصدار 3: إعادة كتابة كاملة لنظام الكشف
+  DOORS LITE  v4  -  LocalScript (خفيف، مصمم لـ The Mines)
 
-  لماذا كان v2 يحدد أشياء خاطئة؟
-    كان يمسح Workspace كله ويطابق أي اسم يحتوي على كلمة مثل "door" أو "book"،
-    فكان يلتقط الأثاث والرفوف وحتى أجزاء الديكور.
+  أسماء الكائنات (العناصر، الأهداف، الوحوش، أماكن الاختباء...) مأخوذة من
+  مشروع VNDXS HUB (MIT) لأنها دقيقة.
+  This project was built upon VNDXS HUB by VNDXS.
+  (MIT License, Copyright (c) 2026 FireBacon)
 
-  الآن:
-    * يمسح فقط Workspace.CurrentRooms (الغرف الحقيقية للعبة، أسماؤها أرقام).
-    * العناصر تُعرَّف بأسمائها الدقيقة (قاموس) أو بوجود ProximityPrompt
-      باسم "ModulePrompt" (أي شيء تلتقطه فعليًا).
-    * لكل غرفة باب رئيسي واحد فقط: CurrentRooms[n].Door
-    * نطاق الغرف حقيقي: الغرفة الحالية من LocalPlayer:GetAttribute("CurrentRoom")
-      وكل غرفة خارج النطاق يُحذف ESP الخاص بها فورًا.
-    * الوحوش بأسمائها الدقيقة (RushMoving, AmbushMoving, A60 ...).
+  لماذا كان المشروع الأصلي ثقيلًا في الـ Mines؟
+    1) كل كائن ESP يملك اتصال Heartbeat خاص به يعمل حتى 240 مرة/ثانية،
+       ومع مئات الكائنات في الكهف يصبح الحمل هائلًا.
+    2) كل كائن يُنشئ Highlight + Frame + Label + خط Tracer، ويُعاد إنشاء
+       الـ Highlight كلما خرج من الشاشة ودخل.
+    3) لكل كائن جديد حلقة على كل الغرف مع task.wait() لمعرفة غرفته.
+    4) مكتبة واجهة كبيرة + مسح كامل لـ Workspace.
+
+  الحل هنا:
+    * حلقة واحدة فقط (5 مرات/ثانية) تدير كل شيء.
+    * لا يُرسم إلا الأقرب (سقف أقصى + مسافة عرض) والباقي بلا أي كائنات.
+    * مسح الغرف داخل النطاق فقط، ومعالجة الكائنات الجديدة بميزانية زمنية.
+    * أحداث على CurrentRooms و Workspace.ChildAdded فقط (لا DescendantAdded على كل شيء).
 ══════════════════════════════════════════════════════════════════════
 --]]
 
@@ -33,38 +38,38 @@ local LocalPlayer = Players.LocalPlayer
 -- ══════════════════════════════════════════════════════════
 local Config = {
     WalkSpeed    = 24,
-    ESPMode      = "Both",   -- "Text" | "Hitbox" | "Both"
-    ESPRoomRange = 3,        -- عدد الغرف حول الغرفة الحالية
+    ESPMode      = "Text",   -- "Text" | "Hitbox" | "Both"  (Text هو الأخف)
+    ESPRoomRange = 3,        -- الغرف حول الغرفة الحالية
+    RenderDist   = 150,      -- أقصى مسافة رسم (studs)
+    MaxShown     = 40,       -- أقصى عدد ESP مرسوم في نفس اللحظة
 
     Features = {
-        Speed      = false,
-        ItemESP    = true,   -- مفتاح رئيسي للعناصر
-        CatKeys    = true,
-        CatLevers  = true,
-        CatGold    = true,
-        CatBooks   = true,
-        CatOther   = true,
-        DoorESP    = true,
-        DoorBlock  = false,  -- يعطّل الأبواب المزيفة (Dupe) فقط
-        MonsterESP = true,
-        MonsterWarn= true,
-        Debug      = false,
+        Speed        = false,
+        ObjectiveESP = true,    -- مفاتيح، رافعات، مولد، كتب...
+        ItemESP      = true,
+        CurrencyESP  = true,
+        DoorESP      = true,
+        HidingESP    = false,   -- خزائن واختباء (كثيرة، مطفأة افتراضيًا)
+        ChestESP     = false,
+        EntityESP    = true,
+        MonsterWarn  = true,
+        DoorBlock    = false,   -- يعطّل أبواب Dupe المزيفة فقط
+        Debug        = false,
     },
 
     Colors = {
-        Key     = Color3.fromRGB(255, 214, 10),
-        Lever   = Color3.fromRGB(90, 190, 255),
-        Gold    = Color3.fromRGB(255, 165, 0),
-        Book    = Color3.fromRGB(190, 140, 255),
-        Other   = Color3.fromRGB(235, 235, 235),
-        Door    = Color3.fromRGB(255, 255, 255),
-        Fake    = Color3.fromRGB(255, 60, 60),
-        Monster = Color3.fromRGB(255, 60, 60),
+        Objective = Color3.fromRGB(80, 255, 120),
+        Item      = Color3.fromRGB(190, 130, 255),
+        Currency  = Color3.fromRGB(255, 200, 40),
+        Door      = Color3.fromRGB(255, 255, 255),
+        Hiding    = Color3.fromRGB(255, 170, 0),
+        Chest     = Color3.fromRGB(255, 255, 0),
+        Entity    = Color3.fromRGB(255, 60, 60),
     },
 }
 
 -- ══════════════════════════════════════════════════════════
--- [6] الواجهة
+-- [6] الواجهة (خفيفة)
 -- ══════════════════════════════════════════════════════════
 local GUI = {}
 
@@ -115,9 +120,9 @@ local function tryParent(gui, target)
 end
 
 -- يُستدعى من الحلقة الرئيسية لتحديث رقم الغرفة في أسفل اللوحة
-function GUI:setRoom(n)
+function GUI:setRoom(n, floorName)
     if self.roomLabel then
-        self.roomLabel.Text = "Room " .. tostring(n)
+        self.roomLabel.Text = "Room " .. tostring(n) .. (floorName and ("  |  " .. floorName) or "")
     end
 end
 
@@ -611,21 +616,26 @@ function GUI:create()
     }, function() return Config.ESPRoomRange end,
        function(v) Config.ESPRoomRange = v end,
        espChanged)
+    stepper(pESP, "Render distance", 50, 400, 25,
+        function() return Config.RenderDist end,
+        function(v) Config.RenderDist = v end)
+    stepper(pESP, "Max shown", 10, 80, 5,
+        function() return Config.MaxShown end,
+        function(v) Config.MaxShown = v end)
     section(pESP, "Targets")
-    toggle(pESP, "Items (master)", "Everything you can pick up", "ItemESP", espChanged)
-    toggle(pESP, "Keys", "Keys and electrical keys", "CatKeys", espChanged)
-    toggle(pESP, "Levers / breakers", "Levers and breaker poles", "CatLevers", espChanged)
-    toggle(pESP, "Gold", "Gold piles", "CatGold", espChanged)
-    toggle(pESP, "Books", "Library hint books", "CatBooks", espChanged)
-    toggle(pESP, "Other items", "Lighter, vitamins, bandage...", "CatOther", espChanged)
-    toggle(pESP, "Doors", "One exit door per room", "DoorESP", espChanged)
-    toggle(pESP, "Block fake doors", "Disables Dupe fake doors only", "DoorBlock", espChanged)
+    toggle(pESP, "Objectives", "Keys, levers, generator, books", "ObjectiveESP", espChanged)
+    toggle(pESP, "Items", "Everything you can pick up", "ItemESP", espChanged)
+    toggle(pESP, "Gold", "Gold and stardust piles", "CurrencyESP", espChanged)
+    toggle(pESP, "Doors", "Exit door of each room", "DoorESP", espChanged)
+    toggle(pESP, "Hiding spots", "Closets, lockers, beds", "HidingESP", espChanged)
+    toggle(pESP, "Chests", "Chests, toolboxes, lockers", "ChestESP", espChanged)
+    toggle(pESP, "Entities", "Monsters and traps", "EntityESP", espChanged)
+    toggle(pESP, "Disable Dupe doors", "Fake doors only", "DoorBlock", espChanged)
 
     -- ── صفحة Alerts ──
     local pAlerts = tabs.Alerts.page
     section(pAlerts, "Monsters")
-    toggle(pAlerts, "Monster ESP", "Highlights every entity", "MonsterESP", espChanged)
-    toggle(pAlerts, "Warning banner", "Alerts you when one appears", "MonsterWarn")
+    toggle(pAlerts, "Warning banner", "Alert when an entity spawns", "MonsterWarn")
     section(pAlerts, "Developer")
     toggle(pAlerts, "Debug log", "Prints unknown models to console", "Debug")
 
@@ -675,85 +685,131 @@ function GUI:create()
 end
 
 
--- ══════════════════════════════════════════════════════════
--- [7] قواعد البيانات (أسماء الكائنات داخل اللعبة)
--- ══════════════════════════════════════════════════════════
-
--- عناصر تُعرف باسمها الدقيق. { الاسم المعروض, الفئة }
-local ITEM_DB = {
-    KeyObtain             = { "Key",            "keys"   },
-    ElectricalKeyObtain   = { "Electrical Key", "keys"   },
-    SkeletonKey           = { "Skeleton Key",   "keys"   },
-    LeverForGate          = { "Lever",          "levers" },
-    LiveBreakerPolePickup = { "Breaker",        "levers" },
-    LiveHintBook          = { "Book",           "books"  },
-    GoldPile              = { "Gold",           "gold"   },
-    Lighter               = { "Lighter",        "other"  },
-    Flashlight            = { "Flashlight",     "other"  },
-    Vitamins              = { "Vitamins",       "other"  },
-    Bandage               = { "Bandage",        "other"  },
-    Lockpicks             = { "Lockpicks",      "other"  },
-    Crucifix              = { "Crucifix",       "other"  },
-    Battery               = { "Battery",        "other"  },
-    Smoothie              = { "Smoothie",       "other"  },
-    Straplight            = { "Straplight",     "other"  },
-    Shakelight            = { "Shakelight",     "other"  },
-    Bulklight             = { "Bulklight",      "other"  },
-    Glowsticks            = { "Glowsticks",     "other"  },
-}
-
--- كلمات تُستبعد من كشف "Other" (أماكن اختباء وأثاث وأبواب)
-local OTHER_IGNORE = {
-    "drawer", "wardrobe", "closet", "locker", "toolshed", "bed", "door",
-    "lock", "hide", "fridge", "cabinet", "shelf", "crucifixwall",
-}
-
--- وحوش بأسمائها الدقيقة (بحروف صغيرة) -> الاسم المعروض
--- ملاحظة: بعض الأسماء من مصادر عامة وقد تتغير بين التحديثات. فعّل Debug لرؤية أي اسم ناقص.
-local ENTITY_DB = {
-    rushmoving          = "Rush",
-    ambushmoving        = "Ambush",
-    a60                 = "A-60",
-    a120                = "A-120",
-    backdoorrush        = "Blitz",
-    backdoorlookman     = "Lookman",
-    jeffthekiller       = "Jeff",
-    figurerig           = "Figure",
-    eyes                = "Eyes",
-    eyestalk            = "Eyestalk",
-    screech             = "Screech",
-    halt                = "Halt",
-    seekmoving          = "Seek",
-    seekmovingnewclone  = "Seek",
-    giggleceiling       = "Giggle",
-    gloombatswarm       = "Gloombat",
-    monumententity      = "Monument",
-    sallymoving         = "Sally",
-    snare               = "Snare",
-    glitch              = "Glitch",
-    dupe                = "Dupe",
-    caw                 = "Caw",
-    hastemoving         = "Haste",
-}
-
-local CATEGORY_FLAG = {
-    keys = "CatKeys", levers = "CatLevers", gold = "CatGold",
-    books = "CatBooks", other = "CatOther",
-}
-local CATEGORY_COLOR = {
-    keys = Config.Colors.Key, levers = Config.Colors.Lever, gold = Config.Colors.Gold,
-    books = Config.Colors.Book, other = Config.Colors.Other,
-}
 
 -- ══════════════════════════════════════════════════════════
--- [8] حالة الغرف + نظام ESP
+-- [7] قواعد البيانات (أسماء حقيقية من اللعبة، عبر VNDXS HUB)
 -- ══════════════════════════════════════════════════════════
-local scanned = {}   -- scanned[roomModel] = true  (غرف داخل النطاق تم مسحها)
 
-local function labelFn(name)
-    return function(dist)
-        return string.format("%s [%dm]", name, math.floor(dist))
+-- الأهداف: اسم الكائن -> النص
+local OBJECTIVE_LABELS = {
+    KeyObtain             = "Door Key",
+    ElectricalKeyObtain   = "Electrical Key",
+    MinesGenerator        = "Generator",
+    FuseObtain            = "Generator Fuse",
+    LiveHintBook          = "Hint Book",
+    LiveBreakerPolePickup = "Fuse Breaker",
+    LibraryHintPaper      = "Hint Paper",
+    PickupItem            = "Hint Paper",
+    CringlePresent        = "Present",
+    LeverForGate          = "Gate Lever",
+    MinesGateButton       = "Gate Button",
+    GardenGateButton      = "Gate Button",
+    TimerLever            = "Time Lever",
+    MinesAnchor           = "Anchor",
+    WaterPump             = "Water Pump",
+    VineGuillotine        = "Vine Lever",
+}
+
+local HIDING_LABELS = {
+    Wardrobe = "Closet", Backdoor_Wardrobe = "Closet", Toolshed = "Closet",
+    RetroWardrobe = "Closet", ["Wardrobe-FOOLS26"] = "Closet",
+    Locker_Large = "Locker", Rooms_Locker = "Locker", Rooms_Locker_Fridge = "Locker",
+    Bed = "Bed", Double_Bed = "Double Bed", CircularVent = "Vent", Dumpster = "Dumpster",
+}
+
+local CHEST_LABELS = {
+    ChestBox = "Chest", ChestBoxLocked = "Locked Chest",
+    Toolbox = "Toolbox", Toolbox_Locked = "Locked Toolbox",
+    Chest_Vine = "Vine Chest", Toolshed_Small = "Toolshed",
+    Locker_Small_Locked = "Locked Item Locker", MouseHole = "Mouse",
+}
+
+-- عناصر تُلتقط (يجب أن يكون لها ModulePrompt كابن)
+local ITEM_NAMES = {
+    Lighter = "Lighter", Flashlight = "Flashlight", Lockpick = "Lockpicks",
+    Vitamins = "Vitamins", Bandage = "Bandage", StarVial = "Starlight Vial",
+    StarBottle = "Starlight Bottle", StarJug = "Starlight Barrel",
+    Shakelight = "Gummy Flashlight", Straplight = "Straplight", Bulklight = "Spotlight",
+    Battery = "Battery", Candle = "Candle", Crucifix = "Crucifix",
+    CrucifixWall = "Crucifix", Glowsticks = "Glowstick", SkeletonKey = "Skeleton Key",
+    Candy = "Candy", ShieldMini = "Mini Shield Potion", ShieldBig = "Big Shield Potion",
+    BandagePack = "Bandage Pack", BatteryPack = "Battery Pack", RiftCandle = "Moonlight Candle",
+    LaserPointer = "Laser Pointer", HolyGrenade = "Holy Hand Grenade", Shears = "Shears",
+    Smoothie = "Smoothie", Cheese = "Cheese", Bread = "Bread", AlarmClock = "Alarm Clock",
+    RiftSmoothie = "Moonlight Smoothie", GweenSoda = "Gween Soda", GlitchCube = "Glitch Fragment",
+    Scanner = "Tablet", Bomb = "Bomb", Knockbomb = "Knockbomb", Nanner = "Nanner",
+    BigBomb = "Big Bomb", SnakeBox = "Hiding Box", GoldGun = "Golden Gun",
+    StopSign = "Stop Sign", TipJar = "Tip Jar", Lantern = "Lantern", IronKey = "Iron Key",
+    LotusPetal = "Lotus Petal", Compass = "Compass", LotusPetalPickup = "Lotus Petal",
+    LanternLitItem = "Lantern", KeyIron = "Iron Key", IronKeyForCrypt = "Iron Key",
+    LotusHolder = "Lotus Petal", Multitool = "Multitool", RiftJar = "Rift Jar",
+    AloeVera = "Aloe Vera", Donut = "Donut", Lotus = "Lotus", BoxingGloves = "Boxing Gloves",
+}
+
+-- كيانات ثابتة داخل الغرف
+local STATIC_ENTITY_LABELS = {
+    GiggleCeiling = "Giggle", Snare = "Snare", GrumbleRig = "Grumble",
+    Groundskeeper = "Groundskeeper", LiveEntityBramble = "Bramble",
+    FigureRig = "Figure", FigureRagdoll = "Figure",
+}
+
+-- كيانات متحركة تظهر في Workspace (الاسم بحروف صغيرة)
+local MOVING_ENTITIES = {
+    rushmoving = "Rush", ambushmoving = "Ambush", eyes = "Eyes", lookman = "Eyes",
+    backdoorrush = "Blitz", backdoorlookman = "Lookman", groundskeeper = "Groundskeeper",
+    a60 = "A-60", a120 = "A-120", gloombatswarm = "Gloombat Swarm",
+    glitchrush = "RNIUSHCG==", glitchambush = "AR0xMBUSH", monumententity = "Monument",
+    jeffthekiller = "Jeff the Killer", frozenambush = "Frozen Ambush", sallymoving = "Sally",
+    seekmoving = "Seek", seekmovingnewclone = "Seek", figurerig = "Figure",
+    screech = "Screech", halt = "Halt",
+}
+
+-- ══════════════════════════════════════════════════════════
+-- [8] أدوات عامة
+-- ══════════════════════════════════════════════════════════
+local Floor = "Hotel"
+pcall(function()
+    local gd = ReplicatedStorage:WaitForChild("GameData", 5)
+    local f = gd and gd:FindFirstChild("Floor")
+    if f then Floor = tostring(f.Value) end
+end)
+
+-- ضبط تلقائي للكهف: أقل رسمًا وأقل تحديثًا
+local TICK_INTERVAL = 0.25
+if Floor == "Mines" then
+    Config.RenderDist = 120
+    Config.MaxShown   = 28
+    TICK_INTERVAL     = 0.35
+end
+
+local scanned = {}      -- scanned[room] = true  (غرف داخل النطاق تم مسحها)
+local roomsFolder = nil
+
+local function getRoomOf(obj)
+    -- يصعد من الكائن إلى الغرفة (ابن CurrentRooms) بدون حلقة على كل الغرف
+    local cur = obj
+    while cur and cur.Parent ~= roomsFolder do
+        cur = cur.Parent
+        if cur == nil or cur == Workspace then return nil end
     end
+    return cur
+end
+
+local function getCurrentRoomNumber()
+    local n = tonumber(LocalPlayer:GetAttribute("CurrentRoom"))
+    if n then return n end
+    local gd = ReplicatedStorage:FindFirstChild("GameData")
+    local lr = gd and gd:FindFirstChild("LatestRoom")
+    return (lr and tonumber(lr.Value)) or 0
+end
+
+local function doorNumberFor(room)
+    local n = tonumber(room.Name)
+    if not n then return "?" end
+    n = n + 1
+    if Floor == "Mines" then n = n + 100 end
+    if Floor == "Backdoor" then n = n - 50 end
+    return tostring(n)
 end
 
 local function pickAdornee(target)
@@ -762,245 +818,310 @@ local function pickAdornee(target)
     return target:FindFirstChildWhichIsA("BasePart", true)
 end
 
-local ESP = { entries = {}, folder = nil }
+-- ══════════════════════════════════════════════════════════
+-- [9] نظام ESP خفيف: سجلّ + حلقة واحدة
+-- ══════════════════════════════════════════════════════════
+-- entries[target] = { kind, flag, label, color, room, adornee, bias, box, bb, text }
+local entries = {}
+local entryCount = 0
+local espFolder = nil
 
-local function espFolder()
-    if ESP.folder and ESP.folder.Parent then return ESP.folder end
-    local f = Instance.new("Folder")
-    f.Name = "DoorsESP"
-    f.Parent = GUI.ScreenGui
-    ESP.folder = f
-    return f
+local function getFolder()
+    if espFolder and espFolder.Parent then return espFolder end
+    espFolder = Instance.new("Folder")
+    espFolder.Name = "DoorsLiteESP"
+    espFolder.Parent = GUI.ScreenGui
+    return espFolder
 end
 
-function ESP.add(target, getText, color, room, tries)
-    if ESP.entries[target] then return end
-    tries = tries or 0
-    local adornee = pickAdornee(target)
-    if not adornee then
-        -- الكائن قد لا تكون أجزاؤه حُمّلت بعد: نعيد المحاولة عدة مرات
-        if tries < 5 then
-            task.delay(0.4, function()
-                if target.Parent and (room == nil or scanned[room]) then
-                    ESP.add(target, getText, color, room, tries + 1)
-                end
-            end)
-        end
-        return
-    end
+local function destroyVisual(e)
+    if e.box then e.box:Destroy(); e.box = nil end
+    if e.bb  then e.bb:Destroy();  e.bb = nil; e.text = nil end
+end
 
-    local entry = { target = target, adornee = adornee, getText = getText, room = room }
-    local folder = espFolder()
+local function createVisual(e)
+    local folder = getFolder()
     local mode = Config.ESPMode
-
-    if mode == "Hitbox" or mode == "Both" then
+    if (mode == "Hitbox" or mode == "Both") and not e.box then
         local box = Instance.new("SelectionBox")
-        box.Adornee = target
-        box.Color3 = color
-        box.SurfaceColor3 = color
-        box.SurfaceTransparency = 0.88
-        box.LineThickness = 0.035
+        box.Adornee = e.target
+        box.Color3 = e.color
+        box.SurfaceColor3 = e.color
+        box.SurfaceTransparency = 0.9
+        box.LineThickness = 0.03
         box.Parent = folder
-        entry.box = box
+        e.box = box
     end
-
-    if mode == "Text" or mode == "Both" then
+    if (mode == "Text" or mode == "Both") and not e.bb then
         local bb = Instance.new("BillboardGui")
-        bb.Adornee = adornee
+        bb.Adornee = e.adornee
         bb.AlwaysOnTop = true
-        bb.Size = UDim2.fromOffset(150, 22)
-        bb.StudsOffset = Vector3.new(0, 2.5, 0)
-        bb.MaxDistance = 400
+        bb.Size = UDim2.fromOffset(150, 20)
+        bb.StudsOffset = Vector3.new(0, 2.2, 0)
         bb.Parent = folder
-
         local tl = Instance.new("TextLabel")
         tl.Size = UDim2.fromScale(1, 1)
         tl.BackgroundColor3 = Color3.fromRGB(8, 8, 8)
-        tl.BackgroundTransparency = 0.3
+        tl.BackgroundTransparency = 0.35
         tl.BorderSizePixel = 0
         tl.Font = Enum.Font.GothamBold
         tl.TextSize = 12
-        tl.TextColor3 = color
-        tl.Text = getText(0)
+        tl.TextColor3 = e.color
+        tl.Text = e.label
         tl.Parent = bb
         local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 5); c.Parent = tl
-        local s = Instance.new("UIStroke"); s.Color = color; s.Thickness = 1; s.Transparency = 0.4; s.Parent = tl
-        entry.bb, entry.label = bb, tl
+        e.bb, e.text = bb, tl
     end
-
-    ESP.entries[target] = entry
 end
 
-function ESP.remove(target)
-    local e = ESP.entries[target]
+local function removeEntry(target)
+    local e = entries[target]
     if not e then return end
-    if e.box then e.box:Destroy() end
-    if e.bb then e.bb:Destroy() end
-    ESP.entries[target] = nil
+    destroyVisual(e)
+    entries[target] = nil
+    entryCount = entryCount - 1
 end
 
-function ESP.clearAll()
-    for t in pairs(ESP.entries) do ESP.remove(t) end
+local function clearAllEntries()
+    for t in pairs(entries) do removeEntry(t) end
 end
 
-function ESP.clearRoom(room)
-    for t, e in pairs(ESP.entries) do
-        if e.room == room then ESP.remove(t) end
+local function clearRoom(room)
+    for t, e in pairs(entries) do
+        if e.room == room then removeEntry(t) end
     end
 end
 
--- تحديث النصوص والمسافات + حذف الكائنات التي اختفت (التقطها اللاعب مثلًا)
-local function refreshEntries()
-    local rooms = Workspace:FindFirstChild("CurrentRooms")
-    local char = LocalPlayer.Character
-    local root = char and char:FindFirstChild("HumanoidRootPart")
-    for target, e in pairs(ESP.entries) do
-        if (not target.Parent) or (not e.adornee.Parent) then
-            ESP.remove(target)
-        elseif e.room and (not rooms or not target:IsDescendantOf(rooms)) then
-            ESP.remove(target)
-        elseif e.label and root then
-            e.label.Text = e.getText((e.adornee.Position - root.Position).Magnitude)
-        end
-    end
+-- يسجّل كائنًا في السجل (بدون أي رسم! الرسم يقرره المدير)
+local function register(target, kind, flag, label, color, room, bias, adorneeOverride)
+    if entries[target] then return end
+    if not Config.Features[flag] then return end
+    local adornee = adorneeOverride or pickAdornee(target)
+    if not adornee then return end
+    entries[target] = {
+        target = target, kind = kind, flag = flag, label = label, color = color,
+        room = room, adornee = adornee, bias = bias or 0,
+    }
+    entryCount = entryCount + 1
 end
 
 -- ══════════════════════════════════════════════════════════
--- [9] كشف العناصر داخل الغرف
+-- [10] تصنيف الكائنات (بحث في جداول، بدون حلقات)
 -- ══════════════════════════════════════════════════════════
 local function hasEntryAncestor(obj, stop)
     local p = obj.Parent
     while p and p ~= stop do
-        if ESP.entries[p] then return true end
+        if entries[p] then return true end
         p = p.Parent
     end
     return false
 end
 
-local function addItem(target, name, category, room)
-    if not (Config.Features.ItemESP and Config.Features[CATEGORY_FLAG[category]]) then return end
-    if ESP.entries[target] or hasEntryAncestor(target, room) then return end
-    ESP.add(target, labelFn(name), CATEGORY_COLOR[category], room)
-end
+local retries = {}   -- retries[obj] = عدد المحاولات
 
-local function looksIgnorable(name)
-    local l = name:lower()
-    for _, w in ipairs(OTHER_IGNORE) do
-        if l:find(w, 1, true) then return true end
+local function classify(obj, room)
+    local name = obj.Name
+
+    local obj_label = OBJECTIVE_LABELS[name]
+    if obj_label then
+        local target, adornee = obj, nil
+        if name == "TimerLever" then
+            local ok, txt = pcall(function() return obj.TakeTimer.TextLabel.Text end)
+            obj_label = ok and ("Time Lever [+" .. (txt == "01:00" and 60 or 30) .. "s]") or "Time Lever"
+        elseif name == "MinesAnchor" then
+            local ok, txt = pcall(function() return obj.Sign.TextLabel.Text end)
+            obj_label = "Anchor" .. (ok and (" [" .. tostring(txt) .. "]") or "")
+        elseif name == "WaterPump" then
+            target = obj:FindFirstChild("Wheel") or obj
+        elseif name == "VineGuillotine" then
+            target = obj:FindFirstChild("Lever") or obj
+        end
+        register(target, "objective", "ObjectiveESP", obj_label, Config.Colors.Objective, room, 60)
+        return true
     end
+
+    local item = ITEM_NAMES[name]
+    if item and (obj:IsA("Model") or obj:IsA("BasePart")) then
+        if obj:FindFirstChild("ModulePrompt") then
+            if not hasEntryAncestor(obj, room) then
+                register(obj, "item", "ItemESP", item, Config.Colors.Item, room, 20)
+            end
+        else
+            -- ModulePrompt قد يصل متأخرًا: نعيد المحاولة قليلًا
+            local n = (retries[obj] or 0) + 1
+            if n <= 6 then
+                retries[obj] = n
+                task.delay(0.4, function()
+                    if obj.Parent and room.Parent and scanned[room] then classify(obj, room) end
+                end)
+            else
+                retries[obj] = nil
+            end
+        end
+        return true
+    end
+
+    if name == "GoldPile" then
+        local v = obj:GetAttribute("GoldValue")
+        if v then register(obj, "currency", "CurrencyESP", "Gold [" .. tostring(v) .. "]", Config.Colors.Currency, room, 20) end
+        return true
+    elseif name == "StardustPickup" then
+        register(obj, "currency", "CurrencyESP", "Stardust", Config.Colors.Currency, room, 20)
+        return true
+    end
+
+    local hide = HIDING_LABELS[name]
+    if hide then
+        register(obj, "hiding", "HidingESP", hide, Config.Colors.Hiding, room, 0)
+        return true
+    end
+
+    local chest = CHEST_LABELS[name]
+    if chest then
+        if obj:GetAttribute("Locked") and not chest:find("Locked", 1, true) then chest = "Locked " .. chest end
+        register(obj, "chest", "ChestESP", chest, Config.Colors.Chest, room, 0)
+        return true
+    end
+
+    local ent = STATIC_ENTITY_LABELS[name]
+    if ent then
+        register(obj, "entity", "EntityESP", ent, Config.Colors.Entity, room, 300)
+        return true
+    end
+
+    if name == "DoorFake" or name == "FakeDoor" then
+        if obj:FindFirstChild("Hidden") then
+            register(obj, "entity", "EntityESP", "Dupe (fake door)", Config.Colors.Entity, room, 300)
+            if Config.Features.DoorBlock then
+                local lock = obj:FindFirstChild("Lock")
+                local up = lock and lock:FindFirstChild("UnlockPrompt")
+                if up then up.Enabled = false end
+            end
+        end
+        return true
+    end
+
     return false
 end
 
--- يفحص كائنًا واحدًا داخل غرفة: هل هو عنصر؟
-local function considerObject(obj, room)
-    local def = ITEM_DB[obj.Name]
-    if def and (obj:IsA("Model") or obj:IsA("BasePart")) then
-        addItem(obj, def[1], def[2], room)
-        return
-    end
+-- قائمة الأسماء المهمة (لتصفية الأحداث بسرعة قبل أي عمل)
+local INTERESTING = {}
+for k in pairs(OBJECTIVE_LABELS)     do INTERESTING[k] = true end
+for k in pairs(ITEM_NAMES)           do INTERESTING[k] = true end
+for k in pairs(HIDING_LABELS)        do INTERESTING[k] = true end
+for k in pairs(CHEST_LABELS)         do INTERESTING[k] = true end
+for k in pairs(STATIC_ENTITY_LABELS) do INTERESTING[k] = true end
+INTERESTING.GoldPile = true
+INTERESTING.StardustPickup = true
+INTERESTING.DoorFake = true
+INTERESTING.FakeDoor = true
 
-    -- أي شيء يمكن التقاطه فعليًا يملك ProximityPrompt باسم ModulePrompt
-    if obj.Name == "ModulePrompt" and obj:IsA("ProximityPrompt") then
-        local cur, firstModel = obj.Parent, nil
-        while cur and cur ~= room do
-            if ITEM_DB[cur.Name] then return end      -- عولج بالاسم الدقيق
-            if not firstModel and cur:IsA("Model") then firstModel = cur end
-            cur = cur.Parent
-        end
-        local target = firstModel or obj.Parent
-        if target and target ~= room and not looksIgnorable(target.Name) then
-            local l = target.Name:lower()
-            local cat = "other"
-            if l:find("gold", 1, true) then cat = "gold"
-            elseif l:find("key", 1, true) then cat = "keys"
-            elseif l:find("book", 1, true) then cat = "books"
-            elseif l:find("lever", 1, true) or l:find("breaker", 1, true) then cat = "levers" end
-            addItem(target, target.Name, cat, room)
-        end
-    end
+-- طابور بميزانية زمنية (لا يجمّد الإطار حتى لو انفجر عدد الكائنات)
+local queue, qHead, qTail = {}, 1, 0
+local function enqueue(obj, room)
+    qTail = qTail + 1
+    queue[qTail] = { obj, room }
 end
 
-local function scanRoomItems(room)
-    if not Config.Features.ItemESP then return end
+local function drainQueue(budgetSeconds)
+    local t0 = os.clock()
+    while qHead <= qTail do
+        local job = queue[qHead]
+        queue[qHead] = nil
+        qHead = qHead + 1
+        local obj, room = job[1], job[2]
+        if obj.Parent and room.Parent and scanned[room] then
+            pcall(classify, obj, room)
+        end
+        if os.clock() - t0 > budgetSeconds then break end
+    end
+    if qHead > qTail then qHead, qTail = 1, 0 end
+end
+
+local function scanRoom(room)
     local list = room:GetDescendants()
     for i, obj in ipairs(list) do
-        considerObject(obj, room)
-        if i % 600 == 0 then task.wait() end   -- لا نجمّد اللعبة
+        if INTERESTING[obj.Name] then enqueue(obj, room) end
+        if i % 500 == 0 then task.wait() end
     end
 end
 
 -- ══════════════════════════════════════════════════════════
--- [10] الأبواب
+-- [11] الأبواب (باب واحد لكل غرفة)
 -- ══════════════════════════════════════════════════════════
-local blockedFake = {}
-
-local function disablePrompts(model)
-    if blockedFake[model] then return end
-    local list = {}
-    for _, d in ipairs(model:GetDescendants()) do
-        if d:IsA("ProximityPrompt") and d.Enabled then
-            d.Enabled = false
-            table.insert(list, d)
-        end
-    end
-    blockedFake[model] = list
-end
-
-local function restoreFakeDoors()
-    for model, list in pairs(blockedFake) do
-        for _, p in ipairs(list) do
-            if p.Parent then p.Enabled = true end
-        end
-        blockedFake[model] = nil
-    end
-end
-
--- باب واحد رئيسي لكل غرفة (CurrentRooms[n].Door) يقود إلى الغرفة n+1
-local function syncDoors(room, num, current)
+local function syncDoor(room, num, current)
     local door = room:FindFirstChild("Door")
-    if door and door:IsA("Model") then
-        local want = Config.Features.DoorESP and (num == nil or num >= current)
-        if want then
-            if not ESP.entries[door] then
-                ESP.add(door, function(dist)
-                    local locked = door:FindFirstChild("Lock") ~= nil
-                    return string.format("Door %s%s [%dm]",
-                        num and tostring(num + 1) or "?",
-                        locked and " (locked)" or "",
-                        math.floor(dist))
-                end, Config.Colors.Door, room)
-            end
+    if not (door and door:IsA("Model")) then return end
+    local want = (num == nil) or (num >= current)
+    if want then
+        if not entries[door] then
+            local part = door:FindFirstChild("Door")
+            register(door, "door", "DoorESP", "Door " .. doorNumberFor(room),
+                Config.Colors.Door, room, 80, (part and part:IsA("BasePart")) and part or nil)
+        end
+    else
+        removeEntry(door)
+    end
+end
+
+-- ══════════════════════════════════════════════════════════
+-- [12] مدير الرسم: حلقة واحدة تقرر ما يُرسم
+-- ══════════════════════════════════════════════════════════
+local lastCurrent = nil
+
+local function manage()
+    local char = LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if not root then return end
+    local pos = root.Position
+
+    -- 1) احسب المسافة والأولوية
+    local list, n = {}, 0
+    for target, e in pairs(entries) do
+        if (not target.Parent) or (not e.adornee.Parent) then
+            removeEntry(target)
+        elseif e.room and (not roomsFolder or not target:IsDescendantOf(roomsFolder)) then
+            removeEntry(target)   -- التقطه اللاعب أو اختفى
         else
-            ESP.remove(door)
+            local d = (e.adornee.Position - pos).Magnitude
+            e.dist = d
+            local on = Config.Features[e.flag]
+            local within = (e.kind == "entity") or (d <= Config.RenderDist)
+            if on and within then
+                n = n + 1
+                list[n] = e
+                e.score = d - e.bias
+            else
+                if e.box or e.bb then destroyVisual(e) end
+            end
         end
     end
 
-    -- أبواب Dupe المزيفة
-    for _, child in ipairs(room:GetChildren()) do
-        if child.Name == "SideroomDupe" then
-            local fake = child:FindFirstChild("DoorFake")
-            local inner = fake and fake:FindFirstChild("Door")
-            if inner then
-                if Config.Features.DoorESP then
-                    ESP.add(inner, labelFn("FAKE door"), Config.Colors.Fake, room)
-                end
-                if Config.Features.DoorBlock then
-                    disablePrompts(fake)
-                end
+    -- 2) رتّب واحتفظ بالأقرب فقط
+    table.sort(list, function(a, b) return a.score < b.score end)
+    local maxShown = Config.MaxShown
+    for i = 1, n do
+        local e = list[i]
+        if i <= maxShown then
+            if not (e.box or e.bb) then createVisual(e) end
+            if e.text then
+                e.text.Text = string.format("%s [%dm]", e.label, math.floor(e.dist))
             end
+        elseif e.box or e.bb then
+            destroyVisual(e)
         end
     end
 end
 
 -- ══════════════════════════════════════════════════════════
--- [11] الوحوش + تحذير الشاشة
+-- [13] الوحوش + تحذير الشاشة
 -- ══════════════════════════════════════════════════════════
 local MonsterUI = { label = nil, token = 0 }
 
 function MonsterUI.create(parent)
     local l = Instance.new("TextLabel")
     l.Name = "MonsterWarning"
-    l.Size = UDim2.fromOffset(300, 38)
+    l.Size = UDim2.fromOffset(320, 38)
     l.AnchorPoint = Vector2.new(0.5, 0)
     l.Position = UDim2.new(0.5, 0, 0, 20)
     l.BackgroundColor3 = Color3.fromRGB(8, 8, 8)
@@ -1018,96 +1139,86 @@ function MonsterUI.create(parent)
     MonsterUI.label = l
 end
 
-function MonsterUI.show(name)
+function MonsterUI.show(text)
     local l = MonsterUI.label
     if not l then return end
     MonsterUI.token = MonsterUI.token + 1
     local token = MonsterUI.token
-    l.Text = "WARNING  |  " .. name
+    l.Text = text
     l.Visible = true
-    task.delay(3, function()
+    task.delay(3.5, function()
         if token == MonsterUI.token and l.Parent then l.Visible = false end
     end)
 end
 
-local seenEntities = setmetatable({}, { __mode = "k" })
+local seenMoving = setmetatable({}, { __mode = "k" })
 
-local function handleEntity(obj, silent)
-    if not obj:IsA("Model") or seenEntities[obj] then return end
-    local display = ENTITY_DB[obj.Name:lower()]
+local function handleMoving(obj, silent)
+    if seenMoving[obj] or not obj:IsA("Model") then return end
+    local display = MOVING_ENTITIES[obj.Name:lower()]
     if not display then
-        if Config.Features.Debug and obj.Parent == Workspace
-            and not Players:GetPlayerFromCharacter(obj) then
-            print("[DoorsPanel][debug] unknown model in Workspace:", obj.Name)
+        if Config.Features.Debug and not Players:GetPlayerFromCharacter(obj) then
+            print("[DoorsLite][debug] unknown model in Workspace:", obj.Name)
         end
         return
     end
-    seenEntities[obj] = true
-    if Config.Features.MonsterESP then
-        ESP.add(obj, labelFn(display), Config.Colors.Monster, nil)
-    end
-    if Config.Features.MonsterWarn and not silent then
-        MonsterUI.show(display .. " detected")
-    end
-    if Config.Features.Debug then
-        print("[DoorsPanel][debug] entity:", obj.Name, "->", display)
-    end
-end
-
-local function rescanEntities()
-    table.clear(seenEntities)
-    for _, obj in ipairs(Workspace:GetDescendants()) do
-        if obj:IsA("Model") and ENTITY_DB[obj.Name:lower()] then
-            handleEntity(obj, true)
+    seenMoving[obj] = true
+    task.delay(0.15, function()
+        if obj.Parent then
+            register(obj, "entity", "EntityESP", display, Config.Colors.Entity, nil, 300)
         end
+    end)
+    if Config.Features.MonsterWarn and not silent then
+        MonsterUI.show("WARNING  |  " .. display .. " spawned")
     end
+    if Config.Features.Debug then print("[DoorsLite][debug] entity:", obj.Name, "->", display) end
+end
+
+-- Halt لا يظهر كنموذج مسبقًا: الغرفة التالية تحمل علامة تدل عليه
+local function checkRoomOmens(room)
+    task.delay(0.6, function()
+        if not room.Parent then return end
+        local raw = room:GetAttribute("RawName")
+        if (type(raw) == "string" and raw:find("Halt", 1, true)) or room:GetAttribute("Shade") == true then
+            if Config.Features.MonsterWarn then
+                MonsterUI.show("WARNING  |  Halt in the next room")
+            end
+        end
+    end)
 end
 
 -- ══════════════════════════════════════════════════════════
--- [12] الغرفة الحالية + الحلقة الرئيسية
+-- [14] الحلقة الرئيسية
 -- ══════════════════════════════════════════════════════════
-local function getCurrentRoomNumber()
-    local n = tonumber(LocalPlayer:GetAttribute("CurrentRoom"))
-    if n then return n end
-    local gd = ReplicatedStorage:FindFirstChild("GameData")
-    local lr = gd and gd:FindFirstChild("LatestRoom")
-    return (lr and tonumber(lr.Value)) or 0
-end
-
 local function tick()
-    local rooms = Workspace:FindFirstChild("CurrentRooms")
-    if not rooms then return end
-
+    if not roomsFolder then return end
     local current = getCurrentRoomNumber()
-    GUI:setRoom(current)
+    GUI:setRoom(current, Floor)
     local range = Config.ESPRoomRange
 
-    for _, room in ipairs(rooms:GetChildren()) do
+    for _, room in ipairs(roomsFolder:GetChildren()) do
         local num = tonumber(room.Name)
         local inRange = (num == nil) or (math.abs(num - current) <= range)
         if inRange then
             if not scanned[room] then
                 scanned[room] = true
-                scanRoomItems(room)
+                task.spawn(scanRoom, room)
             end
-            syncDoors(room, num, current)
+            syncDoor(room, num, current)
         elseif scanned[room] then
-            -- ابتعد اللاعب: نحذف ESP هذه الغرفة فورًا
             scanned[room] = nil
-            ESP.clearRoom(room)
+            clearRoom(room)
         end
+    end
+    for room in pairs(scanned) do
+        if not room.Parent then scanned[room] = nil; clearRoom(room) end
     end
 
-    for room in pairs(scanned) do
-        if not room.Parent then
-            scanned[room] = nil
-            ESP.clearRoom(room)
-        end
-    end
+    manage()
 end
 
 -- ══════════════════════════════════════════════════════════
--- [13] التشغيل
+-- [15] التشغيل
 -- ══════════════════════════════════════════════════════════
 local function initialize()
     if not game:IsLoaded() then game.Loaded:Wait() end
@@ -1118,72 +1229,62 @@ local function initialize()
     local conns = {}
     local function alive() return screenGui.Parent ~= nil end
 
-    -- تغيير أي إعداد يخص ESP: نمسح الرسم القديم ونعيد المسح بالإعدادات الجديدة
     GUI.onESPChanged = function()
-        ESP.clearAll()
-        table.clear(scanned)
-        if not Config.Features.DoorBlock then restoreFakeDoors() end
-        rescanEntities()
+        clearAllEntries()
+        table.clear(scanned)     -- يُعاد مسح الغرف بالإعدادات الجديدة
+        table.clear(retries)
+        table.clear(seenMoving)
+        for _, obj in ipairs(Workspace:GetChildren()) do handleMoving(obj, true) end
     end
 
-    -- السرعة: تُعاد كل إطار حتى لو حاولت اللعبة خفضها
+    -- السرعة
     table.insert(conns, RunService.Heartbeat:Connect(function()
         if not Config.Features.Speed then return end
         local char = LocalPlayer.Character
         local hum = char and char:FindFirstChildOfClass("Humanoid")
-        if hum and hum.WalkSpeed ~= Config.WalkSpeed then
-            hum.WalkSpeed = Config.WalkSpeed
-        end
+        if hum and hum.WalkSpeed ~= Config.WalkSpeed then hum.WalkSpeed = Config.WalkSpeed end
     end))
 
-    -- وحوش: أي نموذج جديد في Workspace
-    table.insert(conns, Workspace.DescendantAdded:Connect(function(obj)
-        if obj:IsA("Model") then
-            task.defer(handleEntity, obj, false)
-        end
+    -- الوحوش المتحركة: أبناء Workspace المباشرون فقط (أخف بكثير من DescendantAdded)
+    table.insert(conns, Workspace.ChildAdded:Connect(function(obj)
+        task.defer(handleMoving, obj, false)
     end))
-    rescanEntities()
+    for _, obj in ipairs(Workspace:GetChildren()) do handleMoving(obj, true) end
 
-    -- عناصر: أي كائن جديد داخل غرفة ممسوحة (مثل ما يخرج من درج)
+    -- الغرف
     task.spawn(function()
-        local rooms = Workspace:WaitForChild("CurrentRooms", 120)
-        if not rooms or not alive() then return end
-        table.insert(conns, rooms.DescendantAdded:Connect(function(obj)
-            local n = obj.Name
-            if not (ITEM_DB[n] or n == "ModulePrompt") then return end
-            local room = obj
-            while room and room.Parent ~= rooms do room = room.Parent end
-            if room and scanned[room] then
-                task.defer(considerObject, obj, room)
-            end
+        roomsFolder = Workspace:WaitForChild("CurrentRooms", 120)
+        if not roomsFolder or not alive() then return end
+
+        table.insert(conns, roomsFolder.DescendantAdded:Connect(function(obj)
+            if not INTERESTING[obj.Name] then return end   -- تصفية فورية بلا أي عمل
+            local room = getRoomOf(obj)
+            if room and scanned[room] then enqueue(obj, room) end
         end))
+        table.insert(conns, roomsFolder.ChildAdded:Connect(checkRoomOmens))
     end)
 
-    -- الحلقة الرئيسية للغرف والأبواب
+    -- معالجة الطابور بميزانية 1.5ms في الإطار
+    table.insert(conns, RunService.Heartbeat:Connect(function()
+        if qHead <= qTail then drainQueue(0.0015) end
+    end))
+
+    -- الحلقة الرئيسية (حلقة واحدة لكل شيء)
     task.spawn(function()
         while alive() do
             local ok, err = pcall(tick)
-            if not ok and Config.Features.Debug then warn("[DoorsPanel] tick:", err) end
-            task.wait(0.4)
-        end
-    end)
-
-    -- تحديث النصوص والمسافات
-    task.spawn(function()
-        while alive() do
-            pcall(refreshEntries)
-            task.wait(0.25)
+            if not ok and Config.Features.Debug then warn("[DoorsLite] tick:", err) end
+            task.wait(TICK_INTERVAL)
         end
     end)
 
     screenGui.Destroying:Connect(function()
         for _, c in ipairs(conns) do c:Disconnect() end
-        ESP.clearAll()
-        restoreFakeDoors()
+        clearAllEntries()
     end)
 
-    print("[DoorsPanel] v3 loaded")
+    print("[DoorsLite] v4 loaded | floor:", Floor)
 end
 
 local ok, err = pcall(initialize)
-if not ok then warn("[DoorsPanel] init error:", err) end
+if not ok then warn("[DoorsLite] init error:", err) end
