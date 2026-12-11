@@ -1,61 +1,80 @@
 --[[
 ══════════════════════════════════════════════════════════════════════
-  DOORS LITE  v4  -  LocalScript (خفيف، مصمم لـ The Mines)
+  DOORS LITE  v5  -  LocalScript
+  واجهة WindUI + عالمان (The Mines / The Outdoors) + أداء خفيف
 
-  أسماء الكائنات (العناصر، الأهداف، الوحوش، أماكن الاختباء...) مأخوذة من
-  مشروع VNDXS HUB (MIT) لأنها دقيقة.
+  أسماء الكائنات من مشروع VNDXS HUB (MIT):
   This project was built upon VNDXS HUB by VNDXS.
   (MIT License, Copyright (c) 2026 FireBacon)
 
-  لماذا كان المشروع الأصلي ثقيلًا في الـ Mines؟
-    1) كل كائن ESP يملك اتصال Heartbeat خاص به يعمل حتى 240 مرة/ثانية،
-       ومع مئات الكائنات في الكهف يصبح الحمل هائلًا.
-    2) كل كائن يُنشئ Highlight + Frame + Label + خط Tracer، ويُعاد إنشاء
-       الـ Highlight كلما خرج من الشاشة ودخل.
-    3) لكل كائن جديد حلقة على كل الغرف مع task.wait() لمعرفة غرفته.
-    4) مكتبة واجهة كبيرة + مسح كامل لـ Workspace.
-
-  الحل هنا:
-    * حلقة واحدة فقط (5 مرات/ثانية) تدير كل شيء.
-    * لا يُرسم إلا الأقرب (سقف أقصى + مسافة عرض) والباقي بلا أي كائنات.
-    * مسح الغرف داخل النطاق فقط، ومعالجة الكائنات الجديدة بميزانية زمنية.
-    * أحداث على CurrentRooms و Workspace.ChildAdded فقط (لا DescendantAdded على كل شيء).
+  الأداء:
+    * الفحص الثقيل (مسح الغرف + الترتيب) يعمل كل 7 ثوانٍ (قابل للتعديل 1-15).
+      ويُستدعى فورًا فقط عند: تغيّر الغرفة، أو ظهور وحش/عنصر جديد، أو
+      مشي اللاعب أكثر من 25 studs.
+    * تحديث نص المسافة مرة كل ثانية للعناصر المرسومة فقط.
+    * رسم الأقرب فقط (سقف عدد + مسافة)، والـ Outline (Highlight) لأقرب 20 فقط.
+    * نص ESP بلا خلفية.
 ══════════════════════════════════════════════════════════════════════
 --]]
 
 local Players           = game:GetService("Players")
 local RunService        = game:GetService("RunService")
-local UserInputService  = game:GetService("UserInputService")
-local TweenService      = game:GetService("TweenService")
 local Workspace         = game:GetService("Workspace")
 local CoreGui           = game:GetService("CoreGui")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local LocalPlayer = Players.LocalPlayer
+local genv = (getgenv and getgenv()) or _G
+
+-- إغلاق أي نسخة سابقة قبل التشغيل (لا تتكدس النسخ عند إعادة التنفيذ)
+if genv.DoorsLiteUnload then pcall(genv.DoorsLiteUnload) end
 
 -- ══════════════════════════════════════════════════════════
--- الإعدادات
+-- [1] اكتشاف العالم
+-- ══════════════════════════════════════════════════════════
+local FloorName = "Hotel"
+pcall(function()
+    local gd = ReplicatedStorage:WaitForChild("GameData", 5)
+    local f = gd and gd:FindFirstChild("Floor")
+    if f then FloorName = tostring(f.Value) end
+end)
+
+local WORLD = "Hotel"                         -- Hotel | Mines | Outdoors
+if FloorName == "Mines" then WORLD = "Mines"
+elseif FloorName == "Garden" then WORLD = "Outdoors" end
+
+local WORLD_TITLE = (WORLD == "Mines" and "The Mines")
+    or (WORLD == "Outdoors" and "The Outdoors")
+    or ("General (" .. FloorName .. ")")
+
+-- ══════════════════════════════════════════════════════════
+-- [2] الإعدادات
 -- ══════════════════════════════════════════════════════════
 local Config = {
-    WalkSpeed    = 24,
-    ESPMode      = "Text",   -- "Text" | "Hitbox" | "Both"  (Text هو الأخف)
-    ESPRoomRange = 3,        -- الغرف حول الغرفة الحالية
-    RenderDist   = 150,      -- أقصى مسافة رسم (studs)
-    MaxShown     = 40,       -- أقصى عدد ESP مرسوم في نفس اللحظة
+    WalkSpeed       = 24,
+    ESPMode         = "Text",    -- Text | Outline | Both
+    ESPRoomRange    = 3,
+    RenderDist      = 150,
+    MaxShown        = 40,
+    MaxOutlines     = 20,        -- حد Highlight في Roblox 31، نبقى بعيدين عنه
+    RefreshInterval = 7,         -- الفحص الثقيل كل كم ثانية
+    ShowDistance    = true,
 
     Features = {
         Speed        = false,
-        ObjectiveESP = true,    -- مفاتيح، رافعات، مولد، كتب...
+        ObjectiveESP = true,
         ItemESP      = true,
         CurrencyESP  = true,
         DoorESP      = true,
-        HidingESP    = false,   -- خزائن واختباء (كثيرة، مطفأة افتراضيًا)
+        HidingESP    = false,
         ChestESP     = false,
         EntityESP    = true,
         MonsterWarn  = true,
-        DoorBlock    = false,   -- يعطّل أبواب Dupe المزيفة فقط
+        DoorBlock    = false,
         Debug        = false,
     },
+
+    Groups = {},                 -- تفعيل مجموعات العالم (تُملأ لاحقًا)
 
     Colors = {
         Objective = Color3.fromRGB(80, 255, 120),
@@ -64,650 +83,30 @@ local Config = {
         Door      = Color3.fromRGB(255, 255, 255),
         Hiding    = Color3.fromRGB(255, 170, 0),
         Chest     = Color3.fromRGB(255, 255, 0),
-        Entity    = Color3.fromRGB(255, 60, 60),
+        Entity    = Color3.fromRGB(255, 70, 70),
     },
 }
 
--- ══════════════════════════════════════════════════════════
--- [6] الواجهة (خفيفة)
--- ══════════════════════════════════════════════════════════
-local GUI = {}
-
--- ألوان الواجهة: أبيض / أسود / رمادي فقط
-local THEME = {
-    bg     = Color3.fromRGB(11, 11, 11),
-    panel  = Color3.fromRGB(21, 21, 21),
-    row    = Color3.fromRGB(27, 27, 27),
-    off    = Color3.fromRGB(62, 62, 62),
-    text   = Color3.fromRGB(236, 236, 236),
-    muted  = Color3.fromRGB(135, 135, 135),
-    white  = Color3.fromRGB(255, 255, 255),
-    black  = Color3.fromRGB(8, 8, 8),
-}
-
-local TWEEN_INFO = TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-
--- ── دوال مساعدة صغيرة ──
-local function make(class, props, parent)
-    local inst = Instance.new(class)
-    for k, v in pairs(props or {}) do inst[k] = v end
-    if parent then inst.Parent = parent end
-    return inst
+-- ضبط تلقائي حسب العالم (الكهف أخف)
+if WORLD == "Mines" then
+    Config.RenderDist, Config.MaxShown, Config.MaxOutlines = 120, 28, 12
+elseif WORLD == "Outdoors" then
+    Config.RenderDist, Config.MaxShown, Config.MaxOutlines = 150, 30, 15
 end
-
-local function round(inst, radius)
-    return make("UICorner", { CornerRadius = UDim.new(0, radius) }, inst)
-end
-
-local function outline(inst, transparency)
-    return make("UIStroke", {
-        Color = THEME.white,
-        Transparency = transparency or 0.9,
-        Thickness = 1,
-        ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
-    }, inst)
-end
-
-local function tween(inst, props)
-    TweenService:Create(inst, TWEEN_INFO, props):Play()
-end
-
--- تحديد مكان وضع الواجهة (أي بيئة تشغيل)
-local function tryParent(gui, target)
-    if not target then return false end
-    pcall(function() gui.Parent = target end)
-    return gui.Parent == target
-end
-
--- يُستدعى من الحلقة الرئيسية لتحديث رقم الغرفة في أسفل اللوحة
-function GUI:setRoom(n, floorName)
-    if self.roomLabel then
-        self.roomLabel.Text = "Room " .. tostring(n) .. (floorName and ("  |  " .. floorName) or "")
-    end
-end
-
-function GUI:create()
-    -- حذف أي نسخة قديمة
-    local okH, hui = pcall(function() return gethui and gethui() end)
-    local roots = { CoreGui, LocalPlayer:FindFirstChildOfClass("PlayerGui") }
-    if okH and hui then table.insert(roots, hui) end
-    for _, root in ipairs(roots) do
-        pcall(function()
-            local old = root:FindFirstChild("DoorsScript_GUI")
-            if old then old:Destroy() end
-        end)
-    end
-
-    local screenGui = make("ScreenGui", {
-        Name = "DoorsScript_GUI",
-        ResetOnSpawn = false,
-        ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-        DisplayOrder = 999,
-    })
-    if not (okH and hui and tryParent(screenGui, hui)) then
-        if not tryParent(screenGui, CoreGui) then
-            screenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
-        end
-    end
-
-    -- ══════════ الإطار الرئيسي ══════════
-    local W, H = 290, 392
-    local main = make("Frame", {
-        Name = "Main",
-        Size = UDim2.fromOffset(W, H),
-        Position = UDim2.new(0, 16, 0.5, -H / 2),
-        BackgroundColor3 = THEME.bg,
-        BorderSizePixel = 0,
-        ClipsDescendants = true,
-        Active = true,
-    }, screenGui)
-    round(main, 14)
-    outline(main, 0.85)
-
-    -- ══════════ الهيدر (للسحب) ══════════
-    local header = make("Frame", {
-        Name = "Header",
-        Size = UDim2.new(1, 0, 0, 48),
-        BackgroundTransparency = 1,
-    }, main)
-
-    make("TextLabel", {
-        Position = UDim2.fromOffset(16, 8),
-        Size = UDim2.fromOffset(160, 20),
-        BackgroundTransparency = 1,
-        Text = "DOORS",
-        Font = Enum.Font.GothamBlack,
-        TextSize = 17,
-        TextColor3 = THEME.white,
-        TextXAlignment = Enum.TextXAlignment.Left,
-    }, header)
-
-    make("TextLabel", {
-        Position = UDim2.fromOffset(16, 28),
-        Size = UDim2.fromOffset(160, 14),
-        BackgroundTransparency = 1,
-        Text = "control panel",
-        Font = Enum.Font.Gotham,
-        TextSize = 11,
-        TextColor3 = THEME.muted,
-        TextXAlignment = Enum.TextXAlignment.Left,
-    }, header)
-
-    local minBtn = make("TextButton", {
-        Size = UDim2.fromOffset(28, 28),
-        Position = UDim2.new(1, -40, 0.5, -14),
-        BackgroundColor3 = THEME.row,
-        BorderSizePixel = 0,
-        AutoButtonColor = false,
-        Text = "-",
-        Font = Enum.Font.GothamBold,
-        TextSize = 16,
-        TextColor3 = THEME.text,
-    }, header)
-    round(minBtn, 8)
-    outline(minBtn, 0.88)
-
-    make("Frame", {
-        Position = UDim2.fromOffset(0, 47),
-        Size = UDim2.new(1, 0, 0, 1),
-        BackgroundColor3 = THEME.white,
-        BackgroundTransparency = 0.92,
-        BorderSizePixel = 0,
-    }, main)
-
-    -- ══════════ الجسم ══════════
-    local body = make("Frame", {
-        Name = "Body",
-        Position = UDim2.fromOffset(0, 48),
-        Size = UDim2.new(1, 0, 1, -48),
-        BackgroundTransparency = 1,
-        ClipsDescendants = true,
-    }, main)
-
-    -- شريط التبويبات
-    local tabBar = make("Frame", {
-        Position = UDim2.fromOffset(12, 10),
-        Size = UDim2.new(1, -24, 0, 32),
-        BackgroundColor3 = THEME.panel,
-        BorderSizePixel = 0,
-    }, body)
-    round(tabBar, 9)
-    make("UIPadding", {
-        PaddingTop = UDim.new(0, 3), PaddingBottom = UDim.new(0, 3),
-        PaddingLeft = UDim.new(0, 3), PaddingRight = UDim.new(0, 3),
-    }, tabBar)
-    local tabInner = make("Frame", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1 }, tabBar)
-
-    -- حاوية الصفحات
-    local pagesFrame = make("Frame", {
-        Position = UDim2.fromOffset(0, 50),
-        Size = UDim2.new(1, 0, 1, -50 - 28),
-        BackgroundTransparency = 1,
-        ClipsDescendants = true,
-    }, body)
-
-    -- الفوتر
-    local footer = make("Frame", {
-        Position = UDim2.new(0, 0, 1, -28),
-        Size = UDim2.new(1, 0, 0, 28),
-        BackgroundTransparency = 1,
-    }, body)
-    make("Frame", {
-        Size = UDim2.new(1, 0, 0, 1),
-        BackgroundColor3 = THEME.white,
-        BackgroundTransparency = 0.94,
-        BorderSizePixel = 0,
-    }, footer)
-    self.roomLabel = make("TextLabel", {
-        Position = UDim2.fromOffset(16, 0),
-        Size = UDim2.new(0.5, -16, 1, 0),
-        BackgroundTransparency = 1,
-        Text = "Room -",
-        Font = Enum.Font.GothamMedium,
-        TextSize = 11,
-        TextColor3 = THEME.text,
-        TextXAlignment = Enum.TextXAlignment.Left,
-    }, footer)
-    make("TextLabel", {
-        Position = UDim2.new(0.5, 0, 0, 0),
-        Size = UDim2.new(0.5, -16, 1, 0),
-        BackgroundTransparency = 1,
-        Text = "RightShift = hide",
-        Font = Enum.Font.Gotham,
-        TextSize = 10,
-        TextColor3 = THEME.muted,
-        TextXAlignment = Enum.TextXAlignment.Right,
-    }, footer)
-
-    -- ══════════ بناء الصفحات والعناصر ══════════
-    local counters = setmetatable({}, { __mode = "k" })
-    local function nextOrder(page)
-        counters[page] = (counters[page] or 0) + 1
-        return counters[page]
-    end
-
-    local function newPage()
-        local sf = make("ScrollingFrame", {
-            Size = UDim2.fromScale(1, 1),
-            BackgroundTransparency = 1,
-            BorderSizePixel = 0,
-            ScrollBarThickness = 2,
-            ScrollBarImageColor3 = THEME.muted,
-            CanvasSize = UDim2.new(),
-            AutomaticCanvasSize = Enum.AutomaticSize.Y,
-            Visible = false,
-        }, pagesFrame)
-        make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 6) }, sf)
-        make("UIPadding", {
-            PaddingTop = UDim.new(0, 2), PaddingBottom = UDim.new(0, 10),
-            PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 14),
-        }, sf)
-        return sf
-    end
-
-    local function section(page, text)
-        make("TextLabel", {
-            LayoutOrder = nextOrder(page),
-            Size = UDim2.new(1, 0, 0, 22),
-            BackgroundTransparency = 1,
-            Text = string.upper(text),
-            Font = Enum.Font.GothamBold,
-            TextSize = 10,
-            TextColor3 = THEME.muted,
-            TextXAlignment = Enum.TextXAlignment.Left,
-        }, page)
-    end
-
-    local function makeRow(page, height)
-        local row = make("Frame", {
-            LayoutOrder = nextOrder(page),
-            Size = UDim2.new(1, 0, 0, height),
-            BackgroundColor3 = THEME.row,
-            BorderSizePixel = 0,
-        }, page)
-        round(row, 9)
-        outline(row, 0.93)
-        return row
-    end
-
-    local function rowTitle(row, title, desc, rightPad)
-        make("TextLabel", {
-            Position = UDim2.fromOffset(12, desc and 8 or 0),
-            Size = UDim2.new(1, -rightPad, 0, desc and 18 or row.Size.Y.Offset),
-            BackgroundTransparency = 1,
-            Text = title,
-            Font = Enum.Font.GothamMedium,
-            TextSize = 13,
-            TextColor3 = THEME.text,
-            TextXAlignment = Enum.TextXAlignment.Left,
-        }, row)
-        if desc then
-            make("TextLabel", {
-                Position = UDim2.fromOffset(12, 26),
-                Size = UDim2.new(1, -rightPad, 0, 16),
-                BackgroundTransparency = 1,
-                Text = desc,
-                Font = Enum.Font.Gotham,
-                TextSize = 10,
-                TextColor3 = THEME.muted,
-                TextXAlignment = Enum.TextXAlignment.Left,
-            }, row)
-        end
-    end
-
-    -- زر تشغيل/إيقاف (Switch)
-    local function toggle(page, title, desc, key, onChange)
-        local row = makeRow(page, desc and 50 or 42)
-        rowTitle(row, title, desc, 70)
-
-        local track = make("Frame", {
-            Size = UDim2.fromOffset(38, 22),
-            Position = UDim2.new(1, -50, 0.5, -11),
-            BorderSizePixel = 0,
-        }, row)
-        round(track, 11)
-        local knob = make("Frame", { Size = UDim2.fromOffset(16, 16), BorderSizePixel = 0 }, track)
-        round(knob, 8)
-
-        local function render(on, animate)
-            local tc = on and THEME.white or THEME.off
-            local kc = on and THEME.black or THEME.muted
-            local kp = on and UDim2.fromOffset(19, 3) or UDim2.fromOffset(3, 3)
-            if animate then
-                tween(track, { BackgroundColor3 = tc })
-                tween(knob, { BackgroundColor3 = kc, Position = kp })
-            else
-                track.BackgroundColor3 = tc
-                knob.BackgroundColor3 = kc
-                knob.Position = kp
-            end
-        end
-        render(Config.Features[key], false)
-
-        local hit = make("TextButton", {
-            Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "", ZIndex = 2,
-        }, row)
-        hit.MouseButton1Click:Connect(function()
-            Config.Features[key] = not Config.Features[key]
-            render(Config.Features[key], true)
-            if onChange then onChange(Config.Features[key]) end
-        end)
-    end
-
-    -- زر زيادة/نقصان قيمة
-    local function stepper(page, title, minV, maxV, step, getV, setV)
-        local row = makeRow(page, 42)
-        rowTitle(row, title, nil, 130)
-
-        local function smallBtn(text, xOffset)
-            local b = make("TextButton", {
-                Size = UDim2.fromOffset(26, 26),
-                Position = UDim2.new(1, xOffset, 0.5, -13),
-                BackgroundColor3 = THEME.panel,
-                BorderSizePixel = 0,
-                AutoButtonColor = false,
-                Text = text,
-                Font = Enum.Font.GothamBold,
-                TextSize = 15,
-                TextColor3 = THEME.text,
-            }, row)
-            round(b, 7)
-            outline(b, 0.86)
-            return b
-        end
-        local minus = smallBtn("-", -108)
-        local value = make("TextLabel", {
-            Size = UDim2.fromOffset(36, 26),
-            Position = UDim2.new(1, -76, 0.5, -13),
-            BackgroundTransparency = 1,
-            Text = tostring(getV()),
-            Font = Enum.Font.GothamBold,
-            TextSize = 13,
-            TextColor3 = THEME.white,
-        }, row)
-        local plus = smallBtn("+", -38)
-
-        local function change(delta)
-            setV(math.clamp(getV() + delta, minV, maxV))
-            value.Text = tostring(getV())
-        end
-        minus.MouseButton1Click:Connect(function() change(-step) end)
-        plus.MouseButton1Click:Connect(function() change(step) end)
-    end
-
-    -- قائمة منسدلة (تتوسع داخل الصفحة بدون ما تنقص أو تتقطع)
-    local function dropdown(page, title, options, getV, setV, onChange)
-        local holder = make("Frame", {
-            LayoutOrder = nextOrder(page),
-            Size = UDim2.new(1, 0, 0, 42),
-            AutomaticSize = Enum.AutomaticSize.Y,
-            BackgroundColor3 = THEME.row,
-            BorderSizePixel = 0,
-            ClipsDescendants = true,
-        }, page)
-        round(holder, 9)
-        outline(holder, 0.93)
-        make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }, holder)
-
-        local head = make("TextButton", {
-            LayoutOrder = 1,
-            Size = UDim2.new(1, 0, 0, 42),
-            BackgroundTransparency = 1,
-            AutoButtonColor = false,
-            Text = "",
-        }, holder)
-        make("TextLabel", {
-            Position = UDim2.fromOffset(12, 0),
-            Size = UDim2.new(1, -130, 1, 0),
-            BackgroundTransparency = 1,
-            Text = title,
-            Font = Enum.Font.GothamMedium,
-            TextSize = 13,
-            TextColor3 = THEME.text,
-            TextXAlignment = Enum.TextXAlignment.Left,
-        }, head)
-
-        local pill = make("TextLabel", {
-            Size = UDim2.fromOffset(98, 26),
-            Position = UDim2.new(1, -110, 0.5, -13),
-            BackgroundColor3 = THEME.panel,
-            BorderSizePixel = 0,
-            Text = "",
-            Font = Enum.Font.GothamMedium,
-            TextSize = 12,
-            TextColor3 = THEME.white,
-        }, head)
-        round(pill, 7)
-        outline(pill, 0.86)
-        local chevron = make("TextLabel", {
-            Size = UDim2.fromOffset(16, 26),
-            Position = UDim2.new(1, -18, 0, 0),
-            BackgroundTransparency = 1,
-            Text = "v",
-            Font = Enum.Font.GothamBold,
-            TextSize = 10,
-            TextColor3 = THEME.muted,
-        }, pill)
-
-        local list = make("Frame", {
-            LayoutOrder = 2,
-            Size = UDim2.new(1, 0, 0, 0),
-            AutomaticSize = Enum.AutomaticSize.Y,
-            BackgroundTransparency = 1,
-            Visible = false,
-        }, holder)
-        make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 3) }, list)
-        make("UIPadding", {
-            PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8),
-        }, list)
-
-        local dots = {}
-        local function refresh()
-            for _, opt in ipairs(options) do
-                if opt.value == getV() then pill.Text = opt.label end
-                dots[opt.value].Visible = (opt.value == getV())
-            end
-        end
-
-        for i, opt in ipairs(options) do
-            local ob = make("TextButton", {
-                LayoutOrder = i,
-                Size = UDim2.new(1, 0, 0, 30),
-                BackgroundColor3 = THEME.panel,
-                BorderSizePixel = 0,
-                AutoButtonColor = false,
-                Text = "",
-            }, list)
-            round(ob, 7)
-            make("TextLabel", {
-                Position = UDim2.fromOffset(10, 0),
-                Size = UDim2.new(1, -30, 1, 0),
-                BackgroundTransparency = 1,
-                Text = opt.label,
-                Font = Enum.Font.Gotham,
-                TextSize = 12,
-                TextColor3 = THEME.text,
-                TextXAlignment = Enum.TextXAlignment.Left,
-            }, ob)
-            local dot = make("Frame", {
-                Size = UDim2.fromOffset(6, 6),
-                Position = UDim2.new(1, -16, 0.5, -3),
-                BackgroundColor3 = THEME.white,
-                BorderSizePixel = 0,
-            }, ob)
-            round(dot, 3)
-            dots[opt.value] = dot
-
-            ob.MouseButton1Click:Connect(function()
-                setV(opt.value)
-                refresh()
-                list.Visible = false
-                chevron.Text = "v"
-                if onChange then onChange(opt.value) end
-            end)
-        end
-        refresh()
-
-        head.MouseButton1Click:Connect(function()
-            list.Visible = not list.Visible
-            chevron.Text = list.Visible and "^" or "v"
-        end)
-    end
-
-    -- يُستدعى عند أي تغيير يخص ESP حتى يُعاد رسم كل شيء بالإعدادات الجديدة
-    local function espChanged()
-        if GUI.onESPChanged then GUI.onESPChanged() end
-    end
-
-    -- ══════════ التبويبات ══════════
-    local tabDefs = { "Player", "ESP", "Alerts" }
-    local tabs = {}
-    local function selectTab(name)
-        for n, t in pairs(tabs) do
-            local active = (n == name)
-            t.page.Visible = active
-            tween(t.btn, {
-                BackgroundTransparency = active and 0 or 1,
-                TextColor3 = active and THEME.black or THEME.muted,
-            })
-        end
-    end
-    for i, name in ipairs(tabDefs) do
-        local btn = make("TextButton", {
-            Position = UDim2.new((i - 1) / #tabDefs, 0, 0, 0),
-            Size = UDim2.new(1 / #tabDefs, 0, 1, 0),
-            BackgroundColor3 = THEME.white,
-            BackgroundTransparency = 1,
-            BorderSizePixel = 0,
-            AutoButtonColor = false,
-            Text = name,
-            Font = Enum.Font.GothamBold,
-            TextSize = 12,
-            TextColor3 = THEME.muted,
-        }, tabInner)
-        round(btn, 7)
-        tabs[name] = { btn = btn, page = newPage() }
-        btn.MouseButton1Click:Connect(function() selectTab(name) end)
-    end
-
-    -- ── صفحة Player ──
-    local pPlayer = tabs.Player.page
-    section(pPlayer, "Movement")
-    toggle(pPlayer, "Speed boost", "Keeps WalkSpeed locked every frame", "Speed")
-    stepper(pPlayer, "Speed value", 16, 60, 2,
-        function() return Config.WalkSpeed end,
-        function(v) Config.WalkSpeed = v end)
-
-    -- ── صفحة ESP ──
-    local pESP = tabs.ESP.page
-    section(pESP, "Display")
-    dropdown(pESP, "ESP style", {
-        { label = "Text",   value = "Text" },
-        { label = "Hitbox", value = "Hitbox" },
-        { label = "Both",   value = "Both" },
-    }, function() return Config.ESPMode end,
-       function(v) Config.ESPMode = v end,
-       espChanged)
-    dropdown(pESP, "Range", {
-        { label = "1 room",  value = 1 },
-        { label = "2 rooms", value = 2 },
-        { label = "3 rooms", value = 3 },
-        { label = "5 rooms", value = 5 },
-    }, function() return Config.ESPRoomRange end,
-       function(v) Config.ESPRoomRange = v end,
-       espChanged)
-    stepper(pESP, "Render distance", 50, 400, 25,
-        function() return Config.RenderDist end,
-        function(v) Config.RenderDist = v end)
-    stepper(pESP, "Max shown", 10, 80, 5,
-        function() return Config.MaxShown end,
-        function(v) Config.MaxShown = v end)
-    section(pESP, "Targets")
-    toggle(pESP, "Objectives", "Keys, levers, generator, books", "ObjectiveESP", espChanged)
-    toggle(pESP, "Items", "Everything you can pick up", "ItemESP", espChanged)
-    toggle(pESP, "Gold", "Gold and stardust piles", "CurrencyESP", espChanged)
-    toggle(pESP, "Doors", "Exit door of each room", "DoorESP", espChanged)
-    toggle(pESP, "Hiding spots", "Closets, lockers, beds", "HidingESP", espChanged)
-    toggle(pESP, "Chests", "Chests, toolboxes, lockers", "ChestESP", espChanged)
-    toggle(pESP, "Entities", "Monsters and traps", "EntityESP", espChanged)
-    toggle(pESP, "Disable Dupe doors", "Fake doors only", "DoorBlock", espChanged)
-
-    -- ── صفحة Alerts ──
-    local pAlerts = tabs.Alerts.page
-    section(pAlerts, "Monsters")
-    toggle(pAlerts, "Warning banner", "Alert when an entity spawns", "MonsterWarn")
-    section(pAlerts, "Developer")
-    toggle(pAlerts, "Debug log", "Prints unknown models to console", "Debug")
-
-    selectTab("Player")
-
-    -- ══════════ السحب ══════════
-    local dragging, dragStart, startPos
-    header.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1
-            or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = true
-            dragStart = input.Position
-            startPos = main.Position
-            input.Changed:Connect(function()
-                if input.UserInputState == Enum.UserInputState.End then dragging = false end
-            end)
-        end
-    end)
-    UserInputService.InputChanged:Connect(function(input)
-        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
-            or input.UserInputType == Enum.UserInputType.Touch) then
-            local d = input.Position - dragStart
-            main.Position = UDim2.new(
-                startPos.X.Scale, startPos.X.Offset + d.X,
-                startPos.Y.Scale, startPos.Y.Offset + d.Y
-            )
-        end
-    end)
-
-    -- ══════════ تصغير / إخفاء ══════════
-    local collapsed = false
-    minBtn.MouseButton1Click:Connect(function()
-        collapsed = not collapsed
-        minBtn.Text = collapsed and "+" or "-"
-        tween(main, { Size = UDim2.fromOffset(W, collapsed and 48 or H) })
-    end)
-
-    UserInputService.InputBegan:Connect(function(input, processed)
-        if not processed and input.KeyCode == Enum.KeyCode.RightShift then
-            main.Visible = not main.Visible
-        end
-    end)
-
-    self.ScreenGui = screenGui
-    self.MainFrame = main
-    return screenGui
-end
-
 
 
 -- ══════════════════════════════════════════════════════════
--- [7] قواعد البيانات (أسماء حقيقية من اللعبة، عبر VNDXS HUB)
+-- [3] قواعد البيانات (أسماء حقيقية من اللعبة، عبر VNDXS HUB)
 -- ══════════════════════════════════════════════════════════
-
--- الأهداف: اسم الكائن -> النص
 local OBJECTIVE_LABELS = {
-    KeyObtain             = "Door Key",
-    ElectricalKeyObtain   = "Electrical Key",
-    MinesGenerator        = "Generator",
-    FuseObtain            = "Generator Fuse",
-    LiveHintBook          = "Hint Book",
-    LiveBreakerPolePickup = "Fuse Breaker",
-    LibraryHintPaper      = "Hint Paper",
-    PickupItem            = "Hint Paper",
-    CringlePresent        = "Present",
-    LeverForGate          = "Gate Lever",
-    MinesGateButton       = "Gate Button",
-    GardenGateButton      = "Gate Button",
-    TimerLever            = "Time Lever",
-    MinesAnchor           = "Anchor",
-    WaterPump             = "Water Pump",
-    VineGuillotine        = "Vine Lever",
+    KeyObtain = "Door Key", ElectricalKeyObtain = "Electrical Key",
+    LiveHintBook = "Hint Book", LiveBreakerPolePickup = "Fuse Breaker",
+    LibraryHintPaper = "Hint Paper", PickupItem = "Hint Paper",
+    CringlePresent = "Present", LeverForGate = "Gate Lever", TimerLever = "Time Lever",
+    -- خاصة بالعوالم (تُفلتر بالمجموعات أدناه)
+    MinesGenerator = "Generator", FuseObtain = "Generator Fuse",
+    MinesGateButton = "Gate Button", MinesAnchor = "Anchor",
+    GardenGateButton = "Gate Button", WaterPump = "Water Pump", VineGuillotine = "Vine Lever",
 }
 
 local HIDING_LABELS = {
@@ -744,16 +143,17 @@ local ITEM_NAMES = {
     LanternLitItem = "Lantern", KeyIron = "Iron Key", IronKeyForCrypt = "Iron Key",
     LotusHolder = "Lotus Petal", Multitool = "Multitool", RiftJar = "Rift Jar",
     AloeVera = "Aloe Vera", Donut = "Donut", Lotus = "Lotus", BoxingGloves = "Boxing Gloves",
+    Green_Herb = "Green Herb",
 }
 
 -- كيانات ثابتة داخل الغرف
 local STATIC_ENTITY_LABELS = {
     GiggleCeiling = "Giggle", Snare = "Snare", GrumbleRig = "Grumble",
     Groundskeeper = "Groundskeeper", LiveEntityBramble = "Bramble",
-    FigureRig = "Figure", FigureRagdoll = "Figure",
+    FigureRig = "Figure", FigureRagdoll = "Figure", GloomPile = "Gloombat Eggs",
 }
 
--- كيانات متحركة تظهر في Workspace (الاسم بحروف صغيرة)
+-- كيانات متحركة في Workspace (الاسم بحروف صغيرة)
 local MOVING_ENTITIES = {
     rushmoving = "Rush", ambushmoving = "Ambush", eyes = "Eyes", lookman = "Eyes",
     backdoorrush = "Blitz", backdoorlookman = "Lookman", groundskeeper = "Groundskeeper",
@@ -765,28 +165,63 @@ local MOVING_ENTITIES = {
 }
 
 -- ══════════════════════════════════════════════════════════
--- [8] أدوات عامة
+-- [4] مجموعات العوالم: كل عالم يعرض مكوناته فقط
 -- ══════════════════════════════════════════════════════════
-local Floor = "Hotel"
-pcall(function()
-    local gd = ReplicatedStorage:WaitForChild("GameData", 5)
-    local f = gd and gd:FindFirstChild("Floor")
-    if f then Floor = tostring(f.Value) end
-end)
+local WORLD_GROUPS = {
+    Mines = {
+        { key = "MinesGen",      title = "Generator and fuses", desc = "Generators and generator fuses",
+          names = { "MinesGenerator", "FuseObtain" } },
+        { key = "MinesGate",     title = "Gate button",         desc = "The button that opens the gate",
+          names = { "MinesGateButton" } },
+        { key = "MinesAnchor",   title = "Anchors",             desc = "Anchors with their number",
+          names = { "MinesAnchor" } },
+        { key = "MinesEntities", title = "Cave entities",       desc = "Gloombats, eggs, Grumble",
+          names = { "GloombatSwarm", "gloombatswarm", "GloomPile", "GrumbleRig" } },
+    },
+    Outdoors = {
+        { key = "GardenGate",     title = "Gate button",        desc = "The button that opens the gate",
+          names = { "GardenGateButton" } },
+        { key = "GardenWater",    title = "Pump and vines",     desc = "Water pump and vine lever",
+          names = { "WaterPump", "VineGuillotine" } },
+        { key = "GardenLotus",    title = "Lotus",              desc = "Lotus petals and holders",
+          names = { "LotusPetal", "LotusPetalPickup", "LotusHolder", "Lotus" } },
+        { key = "GardenEntities", title = "Outdoor entities",   desc = "Groundskeeper, Bramble, Mandrake",
+          names = { "Groundskeeper", "groundskeeper", "LiveEntityBramble", "MandrakeLive" } },
+    },
+}
 
--- ضبط تلقائي للكهف: أقل رسمًا وأقل تحديثًا
-local TICK_INTERVAL = 0.25
-if Floor == "Mines" then
-    Config.RenderDist = 120
-    Config.MaxShown   = 28
-    TICK_INTERVAL     = 0.35
+-- اسم -> { world, key }  (الأسماء الخاصة بعالم آخر تُتجاهل تمامًا)
+local NAME_GATE = {}
+for world, groups in pairs(WORLD_GROUPS) do
+    for _, g in ipairs(groups) do
+        for _, n in ipairs(g.names) do NAME_GATE[n] = { world = world, key = g.key } end
+    end
+end
+for _, g in ipairs(WORLD_GROUPS[WORLD] or {}) do Config.Groups[g.key] = true end
+
+local function gateOK(name)
+    local g = NAME_GATE[name]
+    if not g then return true end
+    if g.world ~= WORLD then return false end
+    return Config.Groups[g.key] ~= false
 end
 
-local scanned = {}      -- scanned[room] = true  (غرف داخل النطاق تم مسحها)
+
+-- ══════════════════════════════════════════════════════════
+-- [5] أدوات عامة
+-- ══════════════════════════════════════════════════════════
+local running = true
+local conns = {}
+local scanned = {}          -- scanned[room] = true
 local roomsFolder = nil
+local overlay, espFolder = nil, nil
+
+local function getRoot()
+    local c = LocalPlayer.Character
+    return c and c:FindFirstChild("HumanoidRootPart")
+end
 
 local function getRoomOf(obj)
-    -- يصعد من الكائن إلى الغرفة (ابن CurrentRooms) بدون حلقة على كل الغرف
     local cur = obj
     while cur and cur.Parent ~= roomsFolder do
         cur = cur.Parent
@@ -807,8 +242,8 @@ local function doorNumberFor(room)
     local n = tonumber(room.Name)
     if not n then return "?" end
     n = n + 1
-    if Floor == "Mines" then n = n + 100 end
-    if Floor == "Backdoor" then n = n - 50 end
+    if FloorName == "Mines" then n = n + 100 end
+    if FloorName == "Backdoor" then n = n - 50 end
     return tostring(n)
 end
 
@@ -818,59 +253,94 @@ local function pickAdornee(target)
     return target:FindFirstChildWhichIsA("BasePart", true)
 end
 
--- ══════════════════════════════════════════════════════════
--- [9] نظام ESP خفيف: سجلّ + حلقة واحدة
--- ══════════════════════════════════════════════════════════
--- entries[target] = { kind, flag, label, color, room, adornee, bias, box, bb, text }
-local entries = {}
-local entryCount = 0
-local espFolder = nil
+local function tryParent(gui, target)
+    if not target then return false end
+    pcall(function() gui.Parent = target end)
+    return gui.Parent == target
+end
+
+-- طبقة العرض الخاصة بنا (ESP + تحذير الشاشة). WindUI يملك واجهته الخاصة.
+local function makeOverlay()
+    local sg = Instance.new("ScreenGui")
+    sg.Name = "DoorsLiteOverlay"
+    sg.ResetOnSpawn = false
+    sg.IgnoreGuiInset = true
+    sg.DisplayOrder = 50
+    local okH, hui = pcall(function() return gethui and gethui() end)
+    if not (okH and hui and tryParent(sg, hui)) then
+        if not tryParent(sg, CoreGui) then
+            sg.Parent = LocalPlayer:WaitForChild("PlayerGui")
+        end
+    end
+    return sg
+end
 
 local function getFolder()
     if espFolder and espFolder.Parent then return espFolder end
     espFolder = Instance.new("Folder")
-    espFolder.Name = "DoorsLiteESP"
-    espFolder.Parent = GUI.ScreenGui
+    espFolder.Name = "ESP"
+    espFolder.Parent = overlay
     return espFolder
 end
 
+-- ══════════════════════════════════════════════════════════
+-- [6] نظام ESP: سجلّ + رسم للأقرب فقط
+-- ══════════════════════════════════════════════════════════
+-- entries[target] = { kind, flag, label, colorKey, color, room, adornee, bias, hl, bb, text }
+local entries, entryCount = {}, 0
+local visible, visibleCount = {}, 0
+local lastPos = nil
+
 local function destroyVisual(e)
-    if e.box then e.box:Destroy(); e.box = nil end
-    if e.bb  then e.bb:Destroy();  e.bb = nil; e.text = nil end
+    if e.hl then e.hl:Destroy(); e.hl = nil end
+    if e.bb then e.bb:Destroy(); e.bb = nil; e.text = nil end
 end
 
-local function createVisual(e)
+local function ensureVisual(e, wantText, wantOutline)
     local folder = getFolder()
-    local mode = Config.ESPMode
-    if (mode == "Hitbox" or mode == "Both") and not e.box then
-        local box = Instance.new("SelectionBox")
-        box.Adornee = e.target
-        box.Color3 = e.color
-        box.SurfaceColor3 = e.color
-        box.SurfaceTransparency = 0.9
-        box.LineThickness = 0.03
-        box.Parent = folder
-        e.box = box
+
+    if wantOutline then
+        if not e.hl then
+            -- Highlight يتبع شكل الكائن الفعلي (وليس مربعًا)
+            local hl = Instance.new("Highlight")
+            hl.Adornee = e.target
+            hl.FillColor = e.color
+            hl.OutlineColor = e.color
+            hl.FillTransparency = 0.85
+            hl.OutlineTransparency = 0.1
+            hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+            hl.Parent = folder
+            e.hl = hl
+        end
+    elseif e.hl then
+        e.hl:Destroy(); e.hl = nil
     end
-    if (mode == "Text" or mode == "Both") and not e.bb then
-        local bb = Instance.new("BillboardGui")
-        bb.Adornee = e.adornee
-        bb.AlwaysOnTop = true
-        bb.Size = UDim2.fromOffset(150, 20)
-        bb.StudsOffset = Vector3.new(0, 2.2, 0)
-        bb.Parent = folder
-        local tl = Instance.new("TextLabel")
-        tl.Size = UDim2.fromScale(1, 1)
-        tl.BackgroundColor3 = Color3.fromRGB(8, 8, 8)
-        tl.BackgroundTransparency = 0.35
-        tl.BorderSizePixel = 0
-        tl.Font = Enum.Font.GothamBold
-        tl.TextSize = 12
-        tl.TextColor3 = e.color
-        tl.Text = e.label
-        tl.Parent = bb
-        local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 5); c.Parent = tl
-        e.bb, e.text = bb, tl
+
+    if wantText then
+        if not e.bb then
+            -- نص فقط بدون أي خلفية
+            local bb = Instance.new("BillboardGui")
+            bb.Adornee = e.adornee
+            bb.AlwaysOnTop = true
+            bb.Size = UDim2.fromOffset(170, 18)
+            bb.StudsOffset = Vector3.new(0, 2.2, 0)
+            bb.MaxDistance = (e.kind == "entity") and 100000 or (Config.RenderDist + 30)
+            bb.Parent = folder
+            local tl = Instance.new("TextLabel")
+            tl.Size = UDim2.fromScale(1, 1)
+            tl.BackgroundTransparency = 1
+            tl.BorderSizePixel = 0
+            tl.Font = Enum.Font.GothamBold
+            tl.TextSize = 13
+            tl.TextColor3 = e.color
+            tl.TextStrokeColor3 = Color3.new(0, 0, 0)
+            tl.TextStrokeTransparency = 0.3
+            tl.Text = e.label
+            tl.Parent = bb
+            e.bb, e.text = bb, tl
+        end
+    elseif e.bb then
+        e.bb:Destroy(); e.bb = nil; e.text = nil
     end
 end
 
@@ -884,6 +354,7 @@ end
 
 local function clearAllEntries()
     for t in pairs(entries) do removeEntry(t) end
+    visible, visibleCount = {}, 0
 end
 
 local function clearRoom(room)
@@ -892,21 +363,99 @@ local function clearRoom(room)
     end
 end
 
--- يسجّل كائنًا في السجل (بدون أي رسم! الرسم يقرره المدير)
-local function register(target, kind, flag, label, color, room, bias, adorneeOverride)
+local manageRequested = false
+
+local function register(target, kind, flag, label, colorKey, room, bias, adorneeOverride)
     if entries[target] then return end
     if not Config.Features[flag] then return end
     local adornee = adorneeOverride or pickAdornee(target)
     if not adornee then return end
     entries[target] = {
-        target = target, kind = kind, flag = flag, label = label, color = color,
+        target = target, kind = kind, flag = flag, label = label,
+        colorKey = colorKey, color = Config.Colors[colorKey],
         room = room, adornee = adornee, bias = bias or 0,
     }
     entryCount = entryCount + 1
+    manageRequested = true       -- يظهر خلال نصف ثانية بدل انتظار الفحص الدوري
+end
+
+local function applyColor(colorKey, color)
+    Config.Colors[colorKey] = color
+    for _, e in pairs(entries) do
+        if e.colorKey == colorKey then
+            e.color = color
+            if e.hl then e.hl.FillColor = color; e.hl.OutlineColor = color end
+            if e.text then e.text.TextColor3 = color end
+        end
+    end
+end
+
+-- يقرر ما يُرسم: الأقرب فقط، والباقي بلا أي كائنات
+local function manage()
+    local root = getRoot()
+    if not root then return end
+    local pos = root.Position
+    lastPos = pos
+
+    local list, n = {}, 0
+    for target, e in pairs(entries) do
+        if (not target.Parent) or (not e.adornee.Parent) then
+            removeEntry(target)
+        elseif e.room and (not roomsFolder or not target:IsDescendantOf(roomsFolder)) then
+            removeEntry(target)       -- التقطه اللاعب أو اختفى
+        else
+            local d = (e.adornee.Position - pos).Magnitude
+            e.dist = d
+            if Config.Features[e.flag] and (e.kind == "entity" or d <= Config.RenderDist) then
+                n = n + 1
+                list[n] = e
+                e.score = d - e.bias
+            elseif e.hl or e.bb then
+                destroyVisual(e)
+            end
+        end
+    end
+
+    table.sort(list, function(a, b) return a.score < b.score end)
+
+    local mode = Config.ESPMode
+    local showText, showOutline = (mode ~= "Outline"), (mode ~= "Text")
+    local maxShown = Config.MaxShown
+    local maxOut = math.min(Config.MaxOutlines, 30)
+
+    for i = 1, n do
+        local e = list[i]
+        local wText = showText and i <= maxShown
+        local wOut = showOutline and i <= maxShown and i <= maxOut
+        if wText or wOut then
+            ensureVisual(e, wText, wOut)
+            if e.text then
+                e.text.Text = Config.ShowDistance
+                    and string.format("%s [%dm]", e.label, math.floor(e.dist)) or e.label
+            end
+        else
+            destroyVisual(e)
+        end
+    end
+    visible, visibleCount = list, n
+end
+
+-- نص المسافة: مرة كل ثانية، للمرسوم فقط
+local function refreshLabels()
+    if not Config.ShowDistance then return end
+    local root = getRoot()
+    if not root then return end
+    local pos = root.Position
+    for i = 1, #visible do
+        local e = visible[i]
+        if e.text and e.adornee.Parent then
+            e.text.Text = string.format("%s [%dm]", e.label, math.floor((e.adornee.Position - pos).Magnitude))
+        end
+    end
 end
 
 -- ══════════════════════════════════════════════════════════
--- [10] تصنيف الكائنات (بحث في جداول، بدون حلقات)
+-- [7] تصنيف الكائنات (بحث في جداول فقط، بلا حلقات)
 -- ══════════════════════════════════════════════════════════
 local function hasEntryAncestor(obj, stop)
     local p = obj.Parent
@@ -917,26 +466,27 @@ local function hasEntryAncestor(obj, stop)
     return false
 end
 
-local retries = {}   -- retries[obj] = عدد المحاولات
+local retries = {}
 
 local function classify(obj, room)
     local name = obj.Name
+    if not gateOK(name) then return true end      -- اسم خاص بعالم آخر أو مجموعة مطفأة
 
-    local obj_label = OBJECTIVE_LABELS[name]
-    if obj_label then
-        local target, adornee = obj, nil
+    local label = OBJECTIVE_LABELS[name]
+    if label then
+        local target = obj
         if name == "TimerLever" then
             local ok, txt = pcall(function() return obj.TakeTimer.TextLabel.Text end)
-            obj_label = ok and ("Time Lever [+" .. (txt == "01:00" and 60 or 30) .. "s]") or "Time Lever"
+            label = ok and ("Time Lever [+" .. (txt == "01:00" and 60 or 30) .. "s]") or "Time Lever"
         elseif name == "MinesAnchor" then
             local ok, txt = pcall(function() return obj.Sign.TextLabel.Text end)
-            obj_label = "Anchor" .. (ok and (" [" .. tostring(txt) .. "]") or "")
+            label = "Anchor" .. (ok and (" [" .. tostring(txt) .. "]") or "")
         elseif name == "WaterPump" then
             target = obj:FindFirstChild("Wheel") or obj
         elseif name == "VineGuillotine" then
             target = obj:FindFirstChild("Lever") or obj
         end
-        register(target, "objective", "ObjectiveESP", obj_label, Config.Colors.Objective, room, 60)
+        register(target, "objective", "ObjectiveESP", label, "Objective", room, 60)
         return true
     end
 
@@ -944,15 +494,14 @@ local function classify(obj, room)
     if item and (obj:IsA("Model") or obj:IsA("BasePart")) then
         if obj:FindFirstChild("ModulePrompt") then
             if not hasEntryAncestor(obj, room) then
-                register(obj, "item", "ItemESP", item, Config.Colors.Item, room, 20)
+                register(obj, "item", "ItemESP", item, "Item", room, 20)
             end
         else
-            -- ModulePrompt قد يصل متأخرًا: نعيد المحاولة قليلًا
-            local n = (retries[obj] or 0) + 1
+            local n = (retries[obj] or 0) + 1       -- ModulePrompt قد يصل متأخرًا
             if n <= 6 then
                 retries[obj] = n
                 task.delay(0.4, function()
-                    if obj.Parent and room.Parent and scanned[room] then classify(obj, room) end
+                    if running and obj.Parent and room.Parent and scanned[room] then classify(obj, room) end
                 end)
             else
                 retries[obj] = nil
@@ -963,35 +512,41 @@ local function classify(obj, room)
 
     if name == "GoldPile" then
         local v = obj:GetAttribute("GoldValue")
-        if v then register(obj, "currency", "CurrencyESP", "Gold [" .. tostring(v) .. "]", Config.Colors.Currency, room, 20) end
+        if v then register(obj, "currency", "CurrencyESP", "Gold [" .. tostring(v) .. "]", "Currency", room, 20) end
         return true
     elseif name == "StardustPickup" then
-        register(obj, "currency", "CurrencyESP", "Stardust", Config.Colors.Currency, room, 20)
+        register(obj, "currency", "CurrencyESP", "Stardust", "Currency", room, 20)
         return true
     end
 
     local hide = HIDING_LABELS[name]
     if hide then
-        register(obj, "hiding", "HidingESP", hide, Config.Colors.Hiding, room, 0)
+        register(obj, "hiding", "HidingESP", hide, "Hiding", room, 0)
         return true
     end
 
     local chest = CHEST_LABELS[name]
     if chest then
         if obj:GetAttribute("Locked") and not chest:find("Locked", 1, true) then chest = "Locked " .. chest end
-        register(obj, "chest", "ChestESP", chest, Config.Colors.Chest, room, 0)
+        register(obj, "chest", "ChestESP", chest, "Chest", room, 0)
+        return true
+    end
+
+    if name == "MandrakeLive" then
+        local hole = obj:FindFirstChild("Hole")
+        if hole then register(hole, "entity", "EntityESP", "Mandrake Hole", "Entity", room, 300) end
         return true
     end
 
     local ent = STATIC_ENTITY_LABELS[name]
     if ent then
-        register(obj, "entity", "EntityESP", ent, Config.Colors.Entity, room, 300)
+        register(obj, "entity", "EntityESP", ent, "Entity", room, 300)
         return true
     end
 
     if name == "DoorFake" or name == "FakeDoor" then
         if obj:FindFirstChild("Hidden") then
-            register(obj, "entity", "EntityESP", "Dupe (fake door)", Config.Colors.Entity, room, 300)
+            register(obj, "entity", "EntityESP", "Dupe (fake door)", "Entity", room, 300)
             if Config.Features.DoorBlock then
                 local lock = obj:FindFirstChild("Lock")
                 local up = lock and lock:FindFirstChild("UnlockPrompt")
@@ -1004,36 +559,28 @@ local function classify(obj, room)
     return false
 end
 
--- قائمة الأسماء المهمة (لتصفية الأحداث بسرعة قبل أي عمل)
-local INTERESTING = {}
-for k in pairs(OBJECTIVE_LABELS)     do INTERESTING[k] = true end
-for k in pairs(ITEM_NAMES)           do INTERESTING[k] = true end
-for k in pairs(HIDING_LABELS)        do INTERESTING[k] = true end
-for k in pairs(CHEST_LABELS)         do INTERESTING[k] = true end
-for k in pairs(STATIC_ENTITY_LABELS) do INTERESTING[k] = true end
-INTERESTING.GoldPile = true
-INTERESTING.StardustPickup = true
-INTERESTING.DoorFake = true
-INTERESTING.FakeDoor = true
+-- أسماء مهمة فقط (تصفية فورية قبل أي عمل)
+local INTERESTING = { GoldPile = true, StardustPickup = true, DoorFake = true, FakeDoor = true, MandrakeLive = true }
+for _, t in ipairs({ OBJECTIVE_LABELS, ITEM_NAMES, HIDING_LABELS, CHEST_LABELS, STATIC_ENTITY_LABELS }) do
+    for k in pairs(t) do INTERESTING[k] = true end
+end
 
--- طابور بميزانية زمنية (لا يجمّد الإطار حتى لو انفجر عدد الكائنات)
+-- طابور بميزانية زمنية
 local queue, qHead, qTail = {}, 1, 0
 local function enqueue(obj, room)
     qTail = qTail + 1
     queue[qTail] = { obj, room }
 end
 
-local function drainQueue(budgetSeconds)
+local function drainQueue(budget)
     local t0 = os.clock()
     while qHead <= qTail do
         local job = queue[qHead]
         queue[qHead] = nil
         qHead = qHead + 1
         local obj, room = job[1], job[2]
-        if obj.Parent and room.Parent and scanned[room] then
-            pcall(classify, obj, room)
-        end
-        if os.clock() - t0 > budgetSeconds then break end
+        if obj.Parent and room.Parent and scanned[room] then pcall(classify, obj, room) end
+        if os.clock() - t0 > budget then break end
     end
     if qHead > qTail then qHead, qTail = 1, 0 end
 end
@@ -1047,17 +594,17 @@ local function scanRoom(room)
 end
 
 -- ══════════════════════════════════════════════════════════
--- [11] الأبواب (باب واحد لكل غرفة)
+-- [8] الأبواب (باب واحد لكل غرفة)
 -- ══════════════════════════════════════════════════════════
 local function syncDoor(room, num, current)
     local door = room:FindFirstChild("Door")
     if not (door and door:IsA("Model")) then return end
-    local want = (num == nil) or (num >= current)
+    local want = Config.Features.DoorESP and ((num == nil) or (num >= current))
     if want then
         if not entries[door] then
             local part = door:FindFirstChild("Door")
-            register(door, "door", "DoorESP", "Door " .. doorNumberFor(room),
-                Config.Colors.Door, room, 80, (part and part:IsA("BasePart")) and part or nil)
+            register(door, "door", "DoorESP", "Door " .. doorNumberFor(room), "Door", room, 80,
+                (part and part:IsA("BasePart")) and part or nil)
         end
     else
         removeEntry(door)
@@ -1065,77 +612,27 @@ local function syncDoor(room, num, current)
 end
 
 -- ══════════════════════════════════════════════════════════
--- [12] مدير الرسم: حلقة واحدة تقرر ما يُرسم
--- ══════════════════════════════════════════════════════════
-local lastCurrent = nil
-
-local function manage()
-    local char = LocalPlayer.Character
-    local root = char and char:FindFirstChild("HumanoidRootPart")
-    if not root then return end
-    local pos = root.Position
-
-    -- 1) احسب المسافة والأولوية
-    local list, n = {}, 0
-    for target, e in pairs(entries) do
-        if (not target.Parent) or (not e.adornee.Parent) then
-            removeEntry(target)
-        elseif e.room and (not roomsFolder or not target:IsDescendantOf(roomsFolder)) then
-            removeEntry(target)   -- التقطه اللاعب أو اختفى
-        else
-            local d = (e.adornee.Position - pos).Magnitude
-            e.dist = d
-            local on = Config.Features[e.flag]
-            local within = (e.kind == "entity") or (d <= Config.RenderDist)
-            if on and within then
-                n = n + 1
-                list[n] = e
-                e.score = d - e.bias
-            else
-                if e.box or e.bb then destroyVisual(e) end
-            end
-        end
-    end
-
-    -- 2) رتّب واحتفظ بالأقرب فقط
-    table.sort(list, function(a, b) return a.score < b.score end)
-    local maxShown = Config.MaxShown
-    for i = 1, n do
-        local e = list[i]
-        if i <= maxShown then
-            if not (e.box or e.bb) then createVisual(e) end
-            if e.text then
-                e.text.Text = string.format("%s [%dm]", e.label, math.floor(e.dist))
-            end
-        elseif e.box or e.bb then
-            destroyVisual(e)
-        end
-    end
-end
-
--- ══════════════════════════════════════════════════════════
--- [13] الوحوش + تحذير الشاشة
+-- [9] الوحوش + تحذير الشاشة (نص فقط)
 -- ══════════════════════════════════════════════════════════
 local MonsterUI = { label = nil, token = 0 }
 
 function MonsterUI.create(parent)
     local l = Instance.new("TextLabel")
     l.Name = "MonsterWarning"
-    l.Size = UDim2.fromOffset(320, 38)
+    l.Size = UDim2.fromOffset(360, 30)
     l.AnchorPoint = Vector2.new(0.5, 0)
-    l.Position = UDim2.new(0.5, 0, 0, 20)
-    l.BackgroundColor3 = Color3.fromRGB(8, 8, 8)
-    l.BackgroundTransparency = 0.05
+    l.Position = UDim2.new(0.5, 0, 0, 18)
+    l.BackgroundTransparency = 1
     l.BorderSizePixel = 0
     l.Text = ""
     l.TextColor3 = Color3.fromRGB(255, 255, 255)
-    l.TextSize = 14
+    l.TextStrokeColor3 = Color3.new(0, 0, 0)
+    l.TextStrokeTransparency = 0.2
+    l.TextSize = 18
     l.Font = Enum.Font.GothamBold
     l.Visible = false
     l.ZIndex = 10
     l.Parent = parent
-    local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 10); c.Parent = l
-    local s = Instance.new("UIStroke"); s.Color = Color3.fromRGB(255, 255, 255); s.Thickness = 1.5; s.Transparency = 0.2; s.Parent = l
     MonsterUI.label = l
 end
 
@@ -1155,17 +652,19 @@ local seenMoving = setmetatable({}, { __mode = "k" })
 
 local function handleMoving(obj, silent)
     if seenMoving[obj] or not obj:IsA("Model") then return end
-    local display = MOVING_ENTITIES[obj.Name:lower()]
+    local lname = obj.Name:lower()
+    local display = MOVING_ENTITIES[lname]
     if not display then
         if Config.Features.Debug and not Players:GetPlayerFromCharacter(obj) then
             print("[DoorsLite][debug] unknown model in Workspace:", obj.Name)
         end
         return
     end
+    if not gateOK(lname) then return end
     seenMoving[obj] = true
     task.delay(0.15, function()
-        if obj.Parent then
-            register(obj, "entity", "EntityESP", display, Config.Colors.Entity, nil, 300)
+        if running and obj.Parent then
+            register(obj, "entity", "EntityESP", display, "Entity", nil, 300)
         end
     end)
     if Config.Features.MonsterWarn and not silent then
@@ -1177,23 +676,30 @@ end
 -- Halt لا يظهر كنموذج مسبقًا: الغرفة التالية تحمل علامة تدل عليه
 local function checkRoomOmens(room)
     task.delay(0.6, function()
-        if not room.Parent then return end
+        if not (running and room.Parent) then return end
         local raw = room:GetAttribute("RawName")
         if (type(raw) == "string" and raw:find("Halt", 1, true)) or room:GetAttribute("Shade") == true then
-            if Config.Features.MonsterWarn then
-                MonsterUI.show("WARNING  |  Halt in the next room")
-            end
+            if Config.Features.MonsterWarn then MonsterUI.show("WARNING  |  Halt in the next room") end
         end
     end)
 end
 
 -- ══════════════════════════════════════════════════════════
--- [14] الحلقة الرئيسية
+-- [10] الفحص الثقيل (يعمل كل RefreshInterval ثانية)
 -- ══════════════════════════════════════════════════════════
+local statusPara = nil
+
+local function updateStatus(current)
+    if statusPara then
+        pcall(function()
+            statusPara:SetDesc(string.format("Room %d   |   tracked %d   |   shown %d", current, entryCount, visibleCount))
+        end)
+    end
+end
+
 local function tick()
     if not roomsFolder then return end
     local current = getCurrentRoomNumber()
-    GUI:setRoom(current, Floor)
     local range = Config.ESPRoomRange
 
     for _, room in ipairs(roomsFolder:GetChildren()) do
@@ -1207,7 +713,7 @@ local function tick()
             syncDoor(room, num, current)
         elseif scanned[room] then
             scanned[room] = nil
-            clearRoom(room)
+            clearRoom(room)            -- ابتعد اللاعب: حذف ESP هذه الغرفة فورًا
         end
     end
     for room in pairs(scanned) do
@@ -1215,76 +721,319 @@ local function tick()
     end
 
     manage()
+    updateStatus(current)
+end
+
+local lastFull, lastLabels = -1e9, -1e9
+
+local function forceRefresh()
+    lastFull = -1e9        -- الحلقة تنفذ الفحص الكامل خلال نصف ثانية
+end
+
+local function rescanAll()
+    clearAllEntries()
+    table.clear(scanned)
+    table.clear(retries)
+    table.clear(seenMoving)
+    if Workspace then
+        for _, obj in ipairs(Workspace:GetChildren()) do handleMoving(obj, true) end
+    end
+    forceRefresh()
+end
+
+
+-- ══════════════════════════════════════════════════════════
+-- [11] الإغلاق الكامل
+-- ══════════════════════════════════════════════════════════
+local uiWindow = nil
+
+local function unload()
+    if not running then return end
+    running = false
+    for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+    clearAllEntries()
+    if overlay then pcall(function() overlay:Destroy() end) end
+    if uiWindow then pcall(function() uiWindow:Destroy() end) end
+    if genv.DoorsLiteUnload == unload then genv.DoorsLiteUnload = nil end
+end
+genv.DoorsLiteUnload = unload
+genv.DoorsLiteConfig = Config      -- للتحكم الطارئ إذا فشلت الواجهة
+
+-- ══════════════════════════════════════════════════════════
+-- [12] الواجهة (WindUI)
+-- ══════════════════════════════════════════════════════════
+local WINDUI_URL = "https://github.com/Footagesus/WindUI/releases/download/1.6.66/main.lua"
+
+local function loadWindUI()
+    local ok, lib = pcall(function()
+        return loadstring(game:HttpGet(WINDUI_URL))()
+    end)
+    if ok and type(lib) == "table" then return lib end
+    warn("[DoorsLite] WindUI failed to load, running without UI:", tostring(lib))
+    return nil
+end
+
+local function buildUI()
+    local WindUI = loadWindUI()
+    if not WindUI then return end
+
+    local function hex(s) return Color3.fromHex(s) end
+
+    -- ثيمات: الأسود هو الطاغي (Obsidian الافتراضي)، ويمكن تغييرها في أي وقت
+    pcall(function() WindUI:AddTheme({ Name = "Obsidian", Accent = hex("#161616"), Background = hex("#050505"),
+        Outline = hex("#FFFFFF"), Text = hex("#FFFFFF"), Placeholder = hex("#8A8A8A"),
+        Button = hex("#2B2B2B"), Icon = hex("#D4D4D4") }) end)
+    pcall(function() WindUI:AddTheme({ Name = "Graphite", Accent = hex("#1F1F1F"), Background = hex("#0D0D0D"),
+        Outline = hex("#BDBDBD"), Text = hex("#F0F0F0"), Placeholder = hex("#8A8A8A"),
+        Button = hex("#3A3A3A"), Icon = hex("#C8C8C8") }) end)
+    pcall(function() WindUI:AddTheme({ Name = "Paper", Accent = hex("#F2F2F2"), Background = hex("#FFFFFF"),
+        Outline = hex("#000000"), Text = hex("#0A0A0A"), Placeholder = hex("#6B6B6B"),
+        Button = hex("#D9D9D9"), Icon = hex("#262626") }) end)
+
+    local okW, Window = pcall(function()
+        return WindUI:CreateWindow({
+            Title = "DOORS LITE",
+            Icon = "door-open",
+            Author = WORLD_TITLE,
+            Folder = "DoorsLite",
+            Size = UDim2.fromOffset(600, 470),
+            Theme = "Obsidian",
+            Transparent = false,
+            Acrylic = false,                 -- بدون Blur (أخف)
+            Resizable = true,
+            SideBarWidth = 170,
+            ToggleKey = Enum.KeyCode.RightShift,
+        })
+    end)
+    if not okW or not Window then warn("[DoorsLite] CreateWindow failed:", tostring(Window)); return end
+    uiWindow = Window
+
+    -- ───── عناصر مساعدة (كل عنصر داخل pcall حتى لا تنهار الواجهة كلها) ─────
+    local function safe(fn)
+        local ok, r = pcall(fn)
+        if not ok then warn("[DoorsLite] UI:", tostring(r)) end
+        return ok and r or nil
+    end
+    local function section(tab, title) safe(function() tab:Section({ Title = title }) end) end
+    local function paragraph(tab, title, desc) return safe(function() return tab:Paragraph({ Title = title, Desc = desc }) end) end
+
+    local function featureToggle(tab, key, title, desc, rescan)
+        safe(function()
+            tab:Toggle({
+                Title = title, Desc = desc, Value = Config.Features[key],
+                Callback = function(state)
+                    Config.Features[key] = state
+                    if rescan then rescanAll() else forceRefresh() end
+                end,
+            })
+        end)
+    end
+
+    local function slider(tab, title, desc, min, max, step, get, set)
+        safe(function()
+            tab:Slider({
+                Title = title, Desc = desc, Step = step,
+                Value = { Min = min, Max = max, Default = get() },
+                Callback = function(v) set(v); forceRefresh() end,
+            })
+        end)
+    end
+
+    local function dropdown(tab, title, values, current, onPick)
+        safe(function()
+            tab:Dropdown({
+                Title = title, Values = values, Value = current,
+                Callback = function(sel)
+                    if type(sel) == "table" then sel = sel[1] end
+                    onPick(sel)
+                end,
+            })
+        end)
+    end
+
+    local function colorpicker(tab, title, colorKey)
+        safe(function()
+            tab:Colorpicker({
+                Title = title, Default = Config.Colors[colorKey],
+                Callback = function(c) applyColor(colorKey, c) end,
+            })
+        end)
+    end
+
+    -- ───── Overview ─────
+    local tOverview = Window:Tab({ Title = "Overview", Icon = "info" })
+    section(tOverview, "Detected world")
+    paragraph(tOverview, WORLD_TITLE, "Components for this world are shown in the World tab.")
+    statusPara = paragraph(tOverview, "Status", "Waiting for the first scan...")
+    safe(function() tOverview:Button({ Title = "Refresh now", Desc = "Run a full scan immediately", Callback = forceRefresh }) end)
+    safe(function() tOverview:Button({ Title = "Clear all ESP", Desc = "Removes everything, then rescans", Callback = rescanAll }) end)
+
+    -- ───── Player ─────
+    local tPlayer = Window:Tab({ Title = "Player", Icon = "zap" })
+    section(tPlayer, "Speed")
+    featureToggle(tPlayer, "Speed", "Speed boost", "Keeps WalkSpeed at the value below")
+    slider(tPlayer, "Walk speed", "High values can be flagged by the game's own checks", 16, 100, 1,
+        function() return Config.WalkSpeed end, function(v) Config.WalkSpeed = v end)
+
+    -- ───── ESP ─────
+    local tESP = Window:Tab({ Title = "ESP", Icon = "eye" })
+    section(tESP, "Display")
+    dropdown(tESP, "Style", { "Text", "Outline", "Both" }, Config.ESPMode, function(sel)
+        Config.ESPMode = sel; forceRefresh()
+    end)
+    local rangeMap = { ["1 room"] = 1, ["2 rooms"] = 2, ["3 rooms"] = 3, ["5 rooms"] = 5 }
+    local rangeName = (Config.ESPRoomRange .. (Config.ESPRoomRange == 1 and " room" or " rooms"))
+    dropdown(tESP, "Room range", { "1 room", "2 rooms", "3 rooms", "5 rooms" }, rangeName, function(sel)
+        Config.ESPRoomRange = rangeMap[sel] or 3; forceRefresh()
+    end)
+    slider(tESP, "Render distance", "Farther objects are not drawn", 50, 400, 10,
+        function() return Config.RenderDist end, function(v) Config.RenderDist = v end)
+    slider(tESP, "Max shown", "Most objects drawn at once", 10, 80, 1,
+        function() return Config.MaxShown end, function(v) Config.MaxShown = v end)
+    slider(tESP, "Max outlines", "Outline follows the object's shape (limit 30)", 0, 30, 1,
+        function() return Config.MaxOutlines end, function(v) Config.MaxOutlines = v end)
+    slider(tESP, "Full scan every (s)", "Heavy scan interval. Lower = fresher, higher = lighter", 1, 15, 1,
+        function() return Config.RefreshInterval end, function(v) Config.RefreshInterval = v end)
+    section(tESP, "Targets")
+    featureToggle(tESP, "ObjectiveESP", "Objectives", "Keys, levers, books, breakers", true)
+    featureToggle(tESP, "ItemESP", "Items", "Everything you can pick up", true)
+    featureToggle(tESP, "CurrencyESP", "Gold", "Gold and stardust", true)
+    featureToggle(tESP, "DoorESP", "Doors", "Exit door of each room", true)
+    featureToggle(tESP, "HidingESP", "Hiding spots", "Closets, lockers, beds", true)
+    featureToggle(tESP, "ChestESP", "Chests", "Chests, toolboxes, locked lockers", true)
+    featureToggle(tESP, "EntityESP", "Entities", "Monsters and traps", true)
+    safe(function()
+        tESP:Toggle({ Title = "Show distance", Desc = "Updated once per second", Value = Config.ShowDistance,
+            Callback = function(s) Config.ShowDistance = s; forceRefresh() end })
+    end)
+    featureToggle(tESP, "DoorBlock", "Disable Dupe doors", "Fake doors only", true)
+    section(tESP, "Colors")
+    colorpicker(tESP, "Objectives", "Objective")
+    colorpicker(tESP, "Items", "Item")
+    colorpicker(tESP, "Gold", "Currency")
+    colorpicker(tESP, "Doors", "Door")
+    colorpicker(tESP, "Hiding spots", "Hiding")
+    colorpicker(tESP, "Chests", "Chest")
+    colorpicker(tESP, "Entities", "Entity")
+
+    -- ───── World (حسب العالم المكتشف) ─────
+    local groups = WORLD_GROUPS[WORLD]
+    local tWorld = Window:Tab({ Title = WORLD == "Hotel" and "World" or WORLD_TITLE, Icon = "map" })
+    if groups then
+        section(tWorld, WORLD_TITLE)
+        for _, g in ipairs(groups) do
+            safe(function()
+                tWorld:Toggle({
+                    Title = g.title, Desc = g.desc, Value = Config.Groups[g.key],
+                    Callback = function(state) Config.Groups[g.key] = state; rescanAll() end,
+                })
+            end)
+        end
+    else
+        section(tWorld, "General")
+        paragraph(tWorld, "Floor: " .. FloorName, "No world-specific components for this floor. Use the ESP tab.")
+    end
+
+    -- ───── Alerts ─────
+    local tAlerts = Window:Tab({ Title = "Alerts", Icon = "bell" })
+    section(tAlerts, "Monsters")
+    featureToggle(tAlerts, "MonsterWarn", "Warning text", "Shows a text warning when an entity spawns")
+    safe(function() tAlerts:Button({ Title = "Test warning", Callback = function() MonsterUI.show("WARNING  |  Test") end }) end)
+    section(tAlerts, "Developer")
+    featureToggle(tAlerts, "Debug", "Debug log", "Prints unknown models to the console")
+
+    -- ───── Settings ─────
+    local tSettings = Window:Tab({ Title = "Settings", Icon = "settings" })
+    section(tSettings, "Appearance")
+    dropdown(tSettings, "Theme", { "Obsidian", "Graphite", "Paper", "Dark", "Light" }, "Obsidian", function(sel)
+        safe(function() WindUI:SetTheme(sel) end)
+    end)
+    safe(function()
+        tSettings:Slider({
+            Title = "UI scale", Step = 0.05,
+            Value = { Min = 0.7, Max = 1.3, Default = 1 },
+            Callback = function(v) safe(function() Window:SetUIScale(v) end) end,
+        })
+    end)
+    section(tSettings, "Script")
+    safe(function() tSettings:Button({ Title = "Unload script", Desc = "Removes the UI and every ESP object", Callback = unload }) end)
+
+    safe(function() WindUI:Notify({ Title = "Doors Lite", Content = "World: " .. WORLD_TITLE, Duration = 4 }) end)
 end
 
 -- ══════════════════════════════════════════════════════════
--- [15] التشغيل
+-- [13] التشغيل
 -- ══════════════════════════════════════════════════════════
 local function initialize()
     if not game:IsLoaded() then game.Loaded:Wait() end
 
-    local screenGui = GUI:create()
-    MonsterUI.create(screenGui)
+    overlay = makeOverlay()
+    MonsterUI.create(overlay)
 
-    local conns = {}
-    local function alive() return screenGui.Parent ~= nil end
-
-    GUI.onESPChanged = function()
-        clearAllEntries()
-        table.clear(scanned)     -- يُعاد مسح الغرف بالإعدادات الجديدة
-        table.clear(retries)
-        table.clear(seenMoving)
-        for _, obj in ipairs(Workspace:GetChildren()) do handleMoving(obj, true) end
-    end
-
-    -- السرعة
+    -- سرعة + تفريغ الطابور (اتصال Heartbeat واحد)
     table.insert(conns, RunService.Heartbeat:Connect(function()
-        if not Config.Features.Speed then return end
-        local char = LocalPlayer.Character
-        local hum = char and char:FindFirstChildOfClass("Humanoid")
-        if hum and hum.WalkSpeed ~= Config.WalkSpeed then hum.WalkSpeed = Config.WalkSpeed end
+        if Config.Features.Speed then
+            local char = LocalPlayer.Character
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            if hum and hum.WalkSpeed ~= Config.WalkSpeed then hum.WalkSpeed = Config.WalkSpeed end
+        end
+        if qHead <= qTail then drainQueue(0.0015) end
     end))
 
-    -- الوحوش المتحركة: أبناء Workspace المباشرون فقط (أخف بكثير من DescendantAdded)
+    -- الوحوش المتحركة: أبناء Workspace المباشرون فقط
     table.insert(conns, Workspace.ChildAdded:Connect(function(obj)
         task.defer(handleMoving, obj, false)
     end))
     for _, obj in ipairs(Workspace:GetChildren()) do handleMoving(obj, true) end
 
+    -- تغيّر الغرفة => فحص فوري
+    table.insert(conns, LocalPlayer:GetAttributeChangedSignal("CurrentRoom"):Connect(forceRefresh))
+
     -- الغرف
     task.spawn(function()
         roomsFolder = Workspace:WaitForChild("CurrentRooms", 120)
-        if not roomsFolder or not alive() then return end
-
+        if not roomsFolder or not running then return end
         table.insert(conns, roomsFolder.DescendantAdded:Connect(function(obj)
-            if not INTERESTING[obj.Name] then return end   -- تصفية فورية بلا أي عمل
+            if not INTERESTING[obj.Name] then return end
             local room = getRoomOf(obj)
             if room and scanned[room] then enqueue(obj, room) end
         end))
         table.insert(conns, roomsFolder.ChildAdded:Connect(checkRoomOmens))
+        forceRefresh()
     end)
 
-    -- معالجة الطابور بميزانية 1.5ms في الإطار
-    table.insert(conns, RunService.Heartbeat:Connect(function()
-        if qHead <= qTail then drainQueue(0.0015) end
-    end))
-
-    -- الحلقة الرئيسية (حلقة واحدة لكل شيء)
+    -- الحلقة الرئيسية: نصف ثانية للتحقق، والفحص الثقيل كل RefreshInterval
     task.spawn(function()
-        while alive() do
-            local ok, err = pcall(tick)
-            if not ok and Config.Features.Debug then warn("[DoorsLite] tick:", err) end
-            task.wait(TICK_INTERVAL)
+        while running do
+            local now = os.clock()
+            local ok, err = pcall(function()
+                if now - lastFull >= Config.RefreshInterval then
+                    lastFull = now
+                    manageRequested = false
+                    tick()
+                elseif manageRequested then
+                    manageRequested = false
+                    manage()
+                else
+                    local root = getRoot()
+                    if root and lastPos and (root.Position - lastPos).Magnitude > 25 then manage() end
+                end
+                if now - lastLabels >= 1 then
+                    lastLabels = now
+                    refreshLabels()
+                end
+            end)
+            if not ok and Config.Features.Debug then warn("[DoorsLite] loop:", err) end
+            task.wait(0.5)
         end
     end)
 
-    screenGui.Destroying:Connect(function()
-        for _, c in ipairs(conns) do c:Disconnect() end
-        clearAllEntries()
-    end)
+    -- الواجهة آخر شيء: لو فشلت يبقى المحرك يعمل
+    local okUI, errUI = pcall(buildUI)
+    if not okUI then warn("[DoorsLite] UI error:", tostring(errUI)) end
 
-    print("[DoorsLite] v4 loaded | floor:", Floor)
+    print("[DoorsLite] v5 loaded | world:", WORLD_TITLE)
 end
 
 local ok, err = pcall(initialize)
-if not ok then warn("[DoorsLite] init error:", err) end
+if not ok then warn("[DoorsLite] init error:", tostring(err)) end
