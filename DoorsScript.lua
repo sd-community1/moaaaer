@@ -1232,11 +1232,11 @@ do
         closeBtn.MouseButton1Click:Connect(function() W:RequestClose() end)
 
         -- ───── إشعارات مكدّسة (كل إشعار له مؤقته الخاص وشريط تقدّم) ─────
-        local toastHost = new("Frame", { Name = "Toasts", AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 20),
+        local toastHost = new("Frame", { Name = "Toasts", AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -16, 0, 20),
             Size = UDim2.fromOffset(344, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, ZIndex = 150 }, sg)
         toastScale = new("UIScale", { Scale = math.clamp(curS, 0.85, 1.3) }, toastHost)
         new("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder,
-            HorizontalAlignment = Enum.HorizontalAlignment.Center }, toastHost)
+            HorizontalAlignment = Enum.HorizontalAlignment.Right }, toastHost)
         local toastN, toastList = 0, {}
         local WARN = Color3.fromRGB(255, 170, 40)
 
@@ -1251,7 +1251,7 @@ do
             if #toastList >= 6 then table.remove(toastList, 1).dismiss() end
 
             local slot = new("Frame", { LayoutOrder = toastN, Size = UDim2.new(1, 0, 0, 0), BackgroundTransparency = 1 }, toastHost)
-            local card = new("TextButton", { Size = UDim2.new(1, 0, 0, H), Position = UDim2.fromOffset(0, -18),
+            local card = new("TextButton", { Size = UDim2.new(1, 0, 0, H), Position = UDim2.fromOffset(380, 0),
                 AutoButtonColor = false, Text = "", BorderSizePixel = 0 }, slot)
             bind(card, "BackgroundColor3", "Card"); corner(card, 14)
             local st = stroke(card, "Stroke")
@@ -1292,7 +1292,7 @@ do
                     if e == entry then table.remove(toastList, i) break end
                 end
                 for _, f in ipairs(fades) do tween(f[1], { [f[2]] = 1 }, 0.22) end
-                tween(card, { Position = UDim2.fromOffset(0, -12) }, 0.25)
+                tween(card, { Position = UDim2.fromOffset(380, 0) }, 0.28, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
                 tween(slot, { Size = UDim2.new(1, 0, 0, 0) }, 0.3)
                 task.delay(0.34, function() if slot.Parent then slot:Destroy() end end)
             end
@@ -1301,7 +1301,7 @@ do
 
             for _, f in ipairs(fades) do f[1][f[2]] = 1 end
             tween(slot, { Size = UDim2.new(1, 0, 0, H) }, 0.3)
-            tween(card, { Position = UDim2.fromOffset(0, 0) }, 0.36, Enum.EasingStyle.Back)
+            tween(card, { Position = UDim2.fromOffset(0, 0) }, 0.4, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
             for _, f in ipairs(fades) do tween(f[1], { [f[2]] = f[3] }, 0.28) end
             tween(fill, { Size = UDim2.new(0, 0, 1, 0) }, dur, Enum.EasingStyle.Linear)
             task.delay(dur, entry.dismiss)
@@ -1492,7 +1492,7 @@ local function ensureVisual(e, wantText, wantOutline)
             local bb = Instance.new("BillboardGui")
             bb.Adornee = e.adornee
             bb.AlwaysOnTop = true
-            bb.Size = UDim2.fromOffset(170, 18)
+            bb.Size = UDim2.fromOffset(240, 18)
             bb.StudsOffset = Vector3.new(0, 2.2, 0)
             bb.MaxDistance = (e.kind == "entity") and 100000 or (Config.RenderDist + 30)
             bb.Parent = folder
@@ -1500,7 +1500,7 @@ local function ensureVisual(e, wantText, wantOutline)
             tl.Size = UDim2.fromScale(1, 1)
             tl.BackgroundTransparency = 1
             tl.BorderSizePixel = 0
-            tl.Font = Enum.Font.GothamBold
+            tl.Font = Enum.Font.RobotoMono
             tl.TextSize = 13
             tl.TextColor3 = e.color
             tl.TextStrokeColor3 = Color3.new(0, 0, 0)
