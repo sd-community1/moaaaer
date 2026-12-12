@@ -389,10 +389,12 @@ do
         local cx, cy = 0, 0                 -- إزاحة مركز النافذة عن مركز الشاشة
         local curW, curH, curS = DW, DH, 1  -- الحجم المنطقي والمقياس الحالي
         local pxW, pxH = DW, DH             -- الحجم الفعلي بالبكسل
+        local toastScale = nil
 
         -- mode "center": يبقى المركز ثابتًا (تكبير/تصغير) | "topleft": تبقى الزاوية العلوية ثابتة (تصغير إلى شريط)
         local function apply(w, h, s, mode, dur)
             local nw, nh = w * s, h * s
+            if toastScale then toastScale.Scale = math.clamp(s, 0.85, 1.3) end
             if mode == "topleft" then
                 cx = cx + (nw - pxW) / 2
                 cy = cy + (nh - pxH) / 2
@@ -428,7 +430,7 @@ do
                 ScaleType = Enum.ScaleType.Fit, ImageColor3 = theme.Text }, box)
             local txt = new("TextLabel", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Font = FONT_B,
                 TextSize = math.floor(size * 0.8), TextColor3 = theme.Text, Visible = false }, box)
-            local ic = { Box = box }
+            local ic = { Box = box, Img = img, Txt = txt }
             function ic.Set(n)
                 local d = iconData(n)
                 if d then
@@ -626,13 +628,19 @@ do
                 AutomaticCanvasSize = Enum.AutomaticSize.Y, Visible = false,
                 ScrollingDirection = Enum.ScrollingDirection.Y }, pagesHost)
             bind(page, "ScrollBarImageColor3", "Dim")
-            new("UIPadding", { PaddingTop = UDim.new(0, 18), PaddingBottom = UDim.new(0, 24),
-                PaddingLeft = UDim.new(0, 20), PaddingRight = UDim.new(0, 22) }, page)
             T.page = page
+            new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, HorizontalAlignment = Enum.HorizontalAlignment.Center }, page)
+            new("Frame", { LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 18), BackgroundTransparency = 1 }, page)
+            local wrap = new("Frame", { LayoutOrder = 2, Size = UDim2.new(1, -44, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+                BackgroundTransparency = 1 }, page)
+            new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 22),
+                SortOrder = Enum.SortOrder.LayoutOrder, VerticalAlignment = Enum.VerticalAlignment.Top }, wrap)
+            new("Frame", { LayoutOrder = 3, Size = UDim2.new(1, 0, 0, 28), BackgroundTransparency = 1 }, page)
             for i = 1, 2 do
-                local col = new("Frame", { Size = UDim2.new(0.5, -9, 0, 0), Position = UDim2.new(i == 1 and 0 or 0.5, i == 1 and 0 or 9, 0, 0),
-                    AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1 }, page)
-                new("UIListLayout", { Padding = UDim.new(0, 16), SortOrder = Enum.SortOrder.LayoutOrder }, col)
+                -- عمودان متساويان مع فراغ ثابت بينهما (22) فلا يمكن أن يتداخلا
+                local col = new("Frame", { LayoutOrder = i, Size = UDim2.new(0.5, -11, 0, 0),
+                    AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1 }, wrap)
+                new("UIListLayout", { Padding = UDim.new(0, 24), SortOrder = Enum.SortOrder.LayoutOrder }, col)
                 T.cols[i] = col
             end
 
@@ -1223,30 +1231,80 @@ do
         end
         closeBtn.MouseButton1Click:Connect(function() W:RequestClose() end)
 
-        -- ───── إشعار نصي سريع (حركة صعود + تلاشي) ─────
-        function W:Notify(text, dur)
+        -- ───── إشعارات مكدّسة (كل إشعار له مؤقته الخاص وشريط تقدّم) ─────
+        local toastHost = new("Frame", { Name = "Toasts", AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 20),
+            Size = UDim2.fromOffset(344, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, ZIndex = 150 }, sg)
+        toastScale = new("UIScale", { Scale = math.clamp(curS, 0.85, 1.3) }, toastHost)
+        new("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder,
+            HorizontalAlignment = Enum.HorizontalAlignment.Center }, toastHost)
+        local toastN, toastList = 0, {}
+        local WARN = Color3.fromRGB(255, 170, 40)
+
+        -- kind: "info" (افتراضي) | "warning" ؛ title اختياري (سطر صغير فوق الرسالة)
+        function W:Notify(text, dur, kind, title)
             if destroyed then return end
-            if W._toast and W._toast.Parent then W._toast:Destroy() end
-            local t = new("Frame", { AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, 40), AutomaticSize = Enum.AutomaticSize.XY,
-                Size = UDim2.fromOffset(0, 0), BorderSizePixel = 0, BackgroundTransparency = 1, ZIndex = 150 }, sg)
-            W._toast = t
-            bind(t, "BackgroundColor3", "Card"); corner(t, 14)
-            local st = stroke(t, "Stroke"); st.Transparency = 1
-            new("UIScale", { Scale = math.clamp(curS, 0.85, 1.4) }, t)
-            new("UIPadding", { PaddingLeft = UDim.new(0, 20), PaddingRight = UDim.new(0, 20), PaddingTop = UDim.new(0, 12), PaddingBottom = UDim.new(0, 12) }, t)
-            local l = new("TextLabel", { AutomaticSize = Enum.AutomaticSize.XY, Size = UDim2.fromOffset(0, 0), BackgroundTransparency = 1,
-                Text = text, Font = FONT, TextSize = 16, TextTransparency = 1, ZIndex = 151 }, t)
-            bind(l, "TextColor3", "Text")
-            tween(t, { Position = UDim2.new(0.5, 0, 1, -34), BackgroundTransparency = 0 }, 0.36)
-            tween(st, { Transparency = 0 }, 0.3)
-            tween(l, { TextTransparency = 0 }, 0.3)
-            task.delay(dur or 2.5, function()
-                if not t.Parent then return end
-                tween(t, { Position = UDim2.new(0.5, 0, 1, 40), BackgroundTransparency = 1 }, 0.3)
-                tween(st, { Transparency = 1 }, 0.25)
-                tween(l, { TextTransparency = 1 }, 0.25)
-                task.delay(0.35, function() if t.Parent then t:Destroy() end end)
-            end)
+            dur = dur or 3
+            local warn = (kind == "warning")
+            local col = warn and WARN or theme.Accent
+            local H = title and 66 or 56
+            toastN = toastN + 1
+            if #toastList >= 6 then table.remove(toastList, 1).dismiss() end
+
+            local slot = new("Frame", { LayoutOrder = toastN, Size = UDim2.new(1, 0, 0, 0), BackgroundTransparency = 1 }, toastHost)
+            local card = new("TextButton", { Size = UDim2.new(1, 0, 0, H), Position = UDim2.fromOffset(0, -18),
+                AutoButtonColor = false, Text = "", BorderSizePixel = 0 }, slot)
+            bind(card, "BackgroundColor3", "Card"); corner(card, 14)
+            local st = stroke(card, "Stroke")
+            local fades = {}
+            local function reg(inst, prop, base) fades[#fades + 1] = { inst, prop, base } end
+            reg(card, "BackgroundTransparency", 0); reg(st, "Transparency", 0)
+
+            local badge = new("Frame", { Position = UDim2.fromOffset(12, (H - 38) / 2), Size = UDim2.fromOffset(38, 38),
+                BorderSizePixel = 0, BackgroundColor3 = col, BackgroundTransparency = 0.8 }, card)
+            corner(badge, 11); reg(badge, "BackgroundTransparency", 0.8)
+            local ic = makeIcon(badge, warn and "triangle-alert" or "bell", 22)
+            ic.Box.AnchorPoint = Vector2.new(0.5, 0.5)
+            ic.Box.Position = UDim2.fromScale(0.5, 0.5)
+            ic.SetColor(col)
+            reg(ic.Img, "ImageTransparency", 0); reg(ic.Txt, "TextTransparency", 0)
+
+            if title then
+                local tl = new("TextLabel", { Position = UDim2.fromOffset(62, 9), Size = UDim2.new(1, -76, 0, 18), BackgroundTransparency = 1,
+                    Text = string.upper(title), Font = FONT_B, TextSize = 12, TextColor3 = col, TextXAlignment = LEFT,
+                    TextTruncate = Enum.TextTruncate.AtEnd }, card)
+                reg(tl, "TextTransparency", 0)
+            end
+            local ml = new("TextLabel", { Position = UDim2.fromOffset(62, title and 27 or 0), Size = UDim2.new(1, -76, 0, title and 26 or H),
+                BackgroundTransparency = 1, Text = text, Font = FONT_B, TextSize = 16, TextXAlignment = LEFT,
+                TextTruncate = Enum.TextTruncate.AtEnd }, card)
+            bind(ml, "TextColor3", "Text"); reg(ml, "TextTransparency", 0)
+
+            local barBg = new("Frame", { Position = UDim2.new(0, 14, 1, -6), Size = UDim2.new(1, -28, 0, 3), BorderSizePixel = 0 }, card)
+            bind(barBg, "BackgroundColor3", "Control"); corner(barBg, 2); reg(barBg, "BackgroundTransparency", 0)
+            local fill = new("Frame", { Size = UDim2.fromScale(1, 1), BorderSizePixel = 0, BackgroundColor3 = col }, barBg)
+            corner(fill, 2); reg(fill, "BackgroundTransparency", 0)
+
+            local entry, gone = {}, false
+            function entry.dismiss()
+                if gone then return end
+                gone = true
+                for i, e in ipairs(toastList) do
+                    if e == entry then table.remove(toastList, i) break end
+                end
+                for _, f in ipairs(fades) do tween(f[1], { [f[2]] = 1 }, 0.22) end
+                tween(card, { Position = UDim2.fromOffset(0, -12) }, 0.25)
+                tween(slot, { Size = UDim2.new(1, 0, 0, 0) }, 0.3)
+                task.delay(0.34, function() if slot.Parent then slot:Destroy() end end)
+            end
+            toastList[#toastList + 1] = entry
+            card.MouseButton1Click:Connect(entry.dismiss)
+
+            for _, f in ipairs(fades) do f[1][f[2]] = 1 end
+            tween(slot, { Size = UDim2.new(1, 0, 0, H) }, 0.3)
+            tween(card, { Position = UDim2.fromOffset(0, 0) }, 0.36, Enum.EasingStyle.Back)
+            for _, f in ipairs(fades) do tween(f[1], { [f[2]] = f[3] }, 0.28) end
+            tween(fill, { Size = UDim2.new(0, 0, 1, 0) }, dur, Enum.EasingStyle.Linear)
+            task.delay(dur, entry.dismiss)
         end
 
         -- ───── ثيمات وألوان مخصصة ─────
@@ -1749,6 +1807,11 @@ function MonsterUI.create(parent)
 end
 
 function MonsterUI.show(text)
+    if MonsterUI.notify then
+        local title, msg = text:match("^(.-)%s+|%s+(.+)$")
+        MonsterUI.notify(msg or text, title)
+        return
+    end
     local l = MonsterUI.label
     if not l then return end
     MonsterUI.token = MonsterUI.token + 1
@@ -1892,6 +1955,7 @@ local function buildUI()
     })
     if not ok or not W then warn("[DoorsLite] UI failed:", tostring(W)); return end
     uiWindow = W
+    MonsterUI.notify = function(msg, title) W:Notify(msg, 4, "warning", title) end
 
     local function feature(sec, key, title, flag, rescan)
         return sec:Toggle(title, Config.Features[key], function(v)
