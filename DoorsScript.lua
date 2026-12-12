@@ -76,6 +76,11 @@ local Config = {
 
     Groups = {},                 -- تفعيل مجموعات العالم (تُملأ لاحقًا)
 
+    -- فلاتر دقيقة لكل فئة: [الاسم] = false يخفيه (غير موجود = ظاهر)
+    Filters = { Objective = {}, Item = {}, Hiding = {}, Chest = {}, Entity = {} },
+    -- الإشعارات المهمة عند دخول غرفة تحتوي العنصر
+    Alerts = { Enabled = true, SkipVisible = true, Critical = {}, Notable = {} },
+
     Colors = {
         Objective = Color3.fromRGB(80, 255, 120),
         Item      = Color3.fromRGB(190, 130, 255),
@@ -205,6 +210,43 @@ local function gateOK(name)
     if g.world ~= WORLD then return false end
     return Config.Groups[g.key] ~= false
 end
+
+local function worldHas(name)
+    local g = NAME_GATE[name]
+    return (not g) or g.world == WORLD
+end
+local function labelList(tbls, extra)
+    local seen, out = {}, {}
+    for _, t in ipairs(tbls) do
+        for name, label in pairs(t) do
+            if worldHas(name) and not seen[label] then seen[label] = true; out[#out + 1] = label end
+        end
+    end
+    for _, l in ipairs(extra or {}) do if not seen[l] then seen[l] = true; out[#out + 1] = l end end
+    table.sort(out)
+    return out
+end
+local function showLabel(cat, label) return Config.Filters[cat][label] ~= false end
+
+local CAT_LISTS = {
+    Objective = labelList({ OBJECTIVE_LABELS }),
+    Item      = labelList({ ITEM_NAMES }),
+    Hiding    = labelList({ HIDING_LABELS }),
+    Chest     = labelList({ CHEST_LABELS }),
+    Entity    = labelList({ MOVING_ENTITIES, STATIC_ENTITY_LABELS },
+                    worldHas("MandrakeLive") and { "Dupe (fake door)", "Mandrake Hole" } or { "Dupe (fake door)" }),
+}
+
+-- مستويات أهمية العناصر للإشعارات
+local ALERT_CRITICAL = { "Crucifix", "Golden Gun", "Holy Hand Grenade", "Rift Jar", "Skeleton Key" }
+local ALERT_NOTABLE = { "Alarm Clock", "Big Shield Potion", "Compass", "Iron Key", "Knockbomb", "Lantern", "Laser Pointer",
+    "Lockpicks", "Moonlight Candle", "Multitool", "Starlight Barrel", "Starlight Bottle", "Starlight Vial", "Vitamins" }
+local NOTABLE_ON = { ["Lockpicks"] = true, ["Iron Key"] = true, ["Starlight Vial"] = true, ["Starlight Bottle"] = true,
+    ["Starlight Barrel"] = true, ["Moonlight Candle"] = true, ["Compass"] = true, ["Multitool"] = true,
+    ["Knockbomb"] = true, ["Big Shield Potion"] = true }
+local CRIT_SET, NOTE_SET = {}, {}
+for _, l in ipairs(ALERT_CRITICAL) do CRIT_SET[l] = true; Config.Alerts.Critical[l] = true end
+for _, l in ipairs(ALERT_NOTABLE) do NOTE_SET[l] = true; Config.Alerts.Notable[l] = NOTABLE_ON[l] and true or false end
 
 
 -- ══════════════════════════════════════════════════════════
@@ -665,6 +707,7 @@ do
                 local function mkRow(height, auto)
                     S.rows = S.rows + 1
                     local row = new("Frame", { LayoutOrder = S.rows, Size = UDim2.new(1, 0, 0, height), BackgroundTransparency = 1 }, card)
+                    S.lastRow = row
                     if auto then row.AutomaticSize = Enum.AutomaticSize.Y end
                     if S.rows > 1 then
                         local d = new("Frame", { Position = UDim2.fromOffset(14, 0), Size = UDim2.new(1, -28, 0, 1), BorderSizePixel = 0 }, row)
@@ -906,6 +949,49 @@ do
                     end
                 end
                 function S:Button(text, cb, icon, danger) self:Buttons({ { text, cb, icon, danger } }) end
+
+                -- ── MultiSelect: قائمة منسدلة بخيارات متعددة (كل خيار مفتاح مستقل) ──
+                -- state[label] ~= false => مفعّل ؛ cb(label, value) عند كل تغيير
+                function S:MultiSelect(text, items, state, cb, flag)
+                    local header = mkRow(54)
+                    rowLabel(header, text, 110)
+                    local cnt = new("TextLabel", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -44, 0.5, 0),
+                        Size = UDim2.fromOffset(64, 24), BackgroundTransparency = 1, Font = FONT_B, TextSize = 14,
+                        TextXAlignment = RIGHT }, header)
+                    bind(cnt, "TextColor3", "Dim")
+                    local chev = makeIcon(header, "chevron-down", 18)
+                    chev.Box.AnchorPoint = Vector2.new(1, 0.5)
+                    chev.Box.Position = UDim2.new(1, -16, 0.5, 0)
+                    chev.SetColor(theme.Dim)
+                    table.insert(W._refresh, function() chev.SetColor(theme.Dim) end)
+                    local hit = new("TextButton", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "", ZIndex = 2 }, header)
+
+                    local objs, kids, open = {}, {}, false
+                    local function upd()
+                        local n = 0
+                        for _, l in ipairs(items) do if state[l] ~= false then n = n + 1 end end
+                        cnt.Text = n .. "/" .. #items
+                    end
+                    self:Buttons({
+                        { "All", function() for _, l in ipairs(items) do objs[l].Set(true) end end, "check" },
+                        { "None", function() for _, l in ipairs(items) do objs[l].Set(false) end end, "x" },
+                    })
+                    kids[1] = S.lastRow
+                    for _, l in ipairs(items) do
+                        objs[l] = self:Toggle(l, state[l] ~= false, function(v)
+                            state[l] = v; upd()
+                            if cb then cb(l, v) end
+                        end, flag and (flag .. "_" .. l) or nil)
+                        kids[#kids + 1] = S.lastRow
+                    end
+                    for _, k in ipairs(kids) do k.Visible = false end
+                    upd()
+                    hit.MouseButton1Click:Connect(function()
+                        open = not open
+                        for _, k in ipairs(kids) do k.Visible = open end
+                        tween(chev.Box, { Rotation = open and 180 or 0 }, 0.2)
+                    end)
+                end
 
                 -- ── Info (نص + قيمة قابلة للتحديث) ──
                 function S:Info(text, value)
@@ -1638,12 +1724,49 @@ end
 
 local retries = {}
 
+-- ───── الإشعارات المهمة: عنصر مهم داخل الغرفة الحالية ─────
+local AlertUI = { notify = nil }
+local alertCand = {}                                   -- obj -> { label, room }
+local alerted = setmetatable({}, { __mode = "k" })     -- لا يتكرر الإشعار لنفس العنصر
+
+local function processAlerts()
+    if not Config.Alerts.Enabled or not roomsFolder then return end
+    local current = getCurrentRoomNumber()
+    local root, cam = getRoot(), Workspace.CurrentCamera
+    for obj, c in pairs(alertCand) do
+        local label, room = c[1], c[2]
+        if not (obj.Parent and room.Parent and obj:IsDescendantOf(roomsFolder)) then
+            alertCand[obj] = nil                       -- التُقط أو اختفى
+        elseif not alerted[obj] then
+            local crit = CRIT_SET[label]
+            local on = crit and Config.Alerts.Critical[label] or (NOTE_SET[label] and Config.Alerts.Notable[label])
+            local num = tonumber(room.Name)
+            if on and (num == nil or num == current) then
+                alerted[obj] = true
+                local seen = false
+                if Config.Alerts.SkipVisible and root and cam then
+                    local ok, pos = pcall(function() return obj:IsA("Model") and obj:GetPivot().Position or obj.Position end)
+                    if ok then
+                        local v, onScr = cam:WorldToViewportPoint(pos)
+                        seen = onScr and v.Z > 0 and (pos - root.Position).Magnitude < 40
+                    end
+                end
+                if not seen and AlertUI.notify then
+                    AlertUI.notify(label .. " is in room " .. room.Name,
+                        crit and "VERY IMPORTANT" or "IMPORTANT", crit and "warning" or "info")
+                end
+            end
+        end
+    end
+end
+
 local function classify(obj, room)
     local name = obj.Name
     if not gateOK(name) then return true end      -- اسم خاص بعالم آخر أو مجموعة مطفأة
 
     local label = OBJECTIVE_LABELS[name]
     if label then
+        if not showLabel("Objective", label) then return true end
         local target = obj
         if name == "TimerLever" then
             local ok, txt = pcall(function() return obj.TakeTimer.TextLabel.Text end)
@@ -1663,7 +1786,8 @@ local function classify(obj, room)
     local item = ITEM_NAMES[name]
     if item and (obj:IsA("Model") or obj:IsA("BasePart")) then
         if obj:FindFirstChild("ModulePrompt") then
-            if not hasEntryAncestor(obj, room) then
+            if CRIT_SET[item] or NOTE_SET[item] then alertCand[obj] = { item, room } end
+            if showLabel("Item", item) and not hasEntryAncestor(obj, room) then
                 register(obj, "item", "ItemESP", item, "Item", room, 20)
             end
         else
@@ -1691,12 +1815,14 @@ local function classify(obj, room)
 
     local hide = HIDING_LABELS[name]
     if hide then
+        if not showLabel("Hiding", hide) then return true end
         register(obj, "hiding", "HidingESP", hide, "Hiding", room, 0)
         return true
     end
 
     local chest = CHEST_LABELS[name]
     if chest then
+        if not showLabel("Chest", chest) then return true end
         if obj:GetAttribute("Locked") and not chest:find("Locked", 1, true) then chest = "Locked " .. chest end
         register(obj, "chest", "ChestESP", chest, "Chest", room, 0)
         return true
@@ -1704,18 +1830,19 @@ local function classify(obj, room)
 
     if name == "MandrakeLive" then
         local hole = obj:FindFirstChild("Hole")
-        if hole then register(hole, "entity", "EntityESP", "Mandrake Hole", "Entity", room, 300) end
+        if hole and showLabel("Entity", "Mandrake Hole") then register(hole, "entity", "EntityESP", "Mandrake Hole", "Entity", room, 300) end
         return true
     end
 
     local ent = STATIC_ENTITY_LABELS[name]
     if ent then
+        if not showLabel("Entity", ent) then return true end
         register(obj, "entity", "EntityESP", ent, "Entity", room, 300)
         return true
     end
 
     if name == "DoorFake" or name == "FakeDoor" then
-        if obj:FindFirstChild("Hidden") then
+        if obj:FindFirstChild("Hidden") and showLabel("Entity", "Dupe (fake door)") then
             register(obj, "entity", "EntityESP", "Dupe (fake door)", "Entity", room, 300)
             if Config.Features.DoorBlock then
                 local lock = obj:FindFirstChild("Lock")
@@ -1838,7 +1965,7 @@ local function handleMoving(obj, silent)
     if not gateOK(lname) then return end
     seenMoving[obj] = true
     task.delay(0.15, function()
-        if running and obj.Parent then
+        if running and obj.Parent and showLabel("Entity", display) then
             register(obj, "entity", "EntityESP", display, "Entity", nil, 300)
         end
     end)
@@ -1956,6 +2083,7 @@ local function buildUI()
     if not ok or not W then warn("[DoorsLite] UI failed:", tostring(W)); return end
     uiWindow = W
     MonsterUI.notify = function(msg, title) W:Notify(msg, 4, "warning", title) end
+    AlertUI.notify = function(msg, title, kind) W:Notify(msg, 7, kind or "warning", title) end
 
     local function feature(sec, key, title, flag, rescan)
         return sec:Toggle(title, Config.Features[key], function(v)
@@ -2004,6 +2132,18 @@ local function buildUI()
     sDisp:Slider("Scan every", 1, 15, Config.RefreshInterval, function(v) Config.RefreshInterval = v end, { suffix = "s" }, "esp_interval")
     sDisp:Toggle("Show distance", Config.ShowDistance, function(v) Config.ShowDistance = v; forceRefresh() end, "esp_showdist")
 
+    local lazyRescan = false
+    local function rescanLater()
+        if lazyRescan then return end
+        lazyRescan = true
+        task.delay(0.4, function() lazyRescan = false; if running then rescanAll() end end)
+    end
+    local sFil = tEsp:Section("Filters", "Left")
+    for _, f in ipairs({ { "Objective", "Objectives (keys, levers)", "f_obj" }, { "Item", "Items", "f_item" },
+        { "Entity", "Entities", "f_ent" }, { "Hiding", "Hiding spots", "f_hide" }, { "Chest", "Chests", "f_chest" } }) do
+        sFil:MultiSelect(f[2], CAT_LISTS[f[1]], Config.Filters[f[1]], function() rescanLater() end, f[3])
+    end
+
     local sTar = tEsp:Section("Targets", "Right")
     feature(sTar, "ObjectiveESP", "Objectives", "t_obj", true)
     feature(sTar, "ItemESP", "Items", "t_item", true)
@@ -2044,6 +2184,15 @@ local function buildUI()
     local sMon = tAl:Section("Monsters", "Left")
     feature(sMon, "MonsterWarn", "Warning text", "a_warn")
     sMon:Button("Test warning", function() MonsterUI.show("WARNING  |  Test") end, "siren")
+    local sImp = tAl:Section("Important alerts", "Left")
+    sImp:Toggle("Alert on entering room", Config.Alerts.Enabled, function(v) Config.Alerts.Enabled = v end, "ia_on")
+    sImp:Toggle("Skip if already in view", Config.Alerts.SkipVisible, function(v) Config.Alerts.SkipVisible = v end, "ia_skip")
+    sImp:MultiSelect("Very important items", ALERT_CRITICAL, Config.Alerts.Critical, nil, "ia_crit")
+    sImp:MultiSelect("Notable items", ALERT_NOTABLE, Config.Alerts.Notable, nil, "ia_note")
+    sImp:Buttons({
+        { "Test very important", function() AlertUI.notify("Crucifix is in room 12", "VERY IMPORTANT", "warning") end, "siren" },
+        { "Test notable", function() AlertUI.notify("Lockpicks is in room 12", "IMPORTANT", "info") end, "bell" },
+    })
     local sDev = tAl:Section("Developer", "Right")
     feature(sDev, "Debug", "Debug log", "a_debug")
 
@@ -2163,6 +2312,7 @@ local function initialize()
                 if now - lastLabels >= 1 then
                     lastLabels = now
                     refreshLabels()
+                    processAlerts()
                 end
             end)
             if not ok and Config.Features.Debug then warn("[DoorsLite] loop:", err) end
